@@ -1,0 +1,5921 @@
+// 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  BookOpen,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Download,
+  Info,
+  Infinity as InfinityIcon,
+  Layers,
+  Loader2,
+  MinusCircle,
+  Pause,
+  Play,
+  PlusCircle,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  Server,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  formatCountdownSeconds,
+  formatMl,
+  formatUnbondingCountdown,
+  formatUsd,
+} from '../lib/api';
+import { getAverageBlockRewardOverSpan } from '../shared/blockReward';
+import { formatAddressPreviewEnds } from '../shared/clipboardSecurity';
+import {
+  buildLaunchReadyBreakdown,
+  buildManualDeployBreakdown,
+  buildTopUpSelfDelegationPreview,
+  buildUnstakeSelfDelegationPreview,
+  compareLaunchVsManualDeploy,
+  computeAutoFillCapMlClient,
+  computeMaxSafeTopUpMl,
+  getHundredPercentMarginHarvestNote,
+  getMinLaunchFloorMl,
+  getPoolSelfDelegationTotalMl,
+  hasUnsweptPostDecommissionSelfDelegation,
+  MANUAL_TOPUP_GAS_RESERVE_ML_UI,
+  MANUAL_TOPUP_MIN_ML,
+  MANUAL_UNSTAKE_MIN_ML,
+  MAX_AUTO_FILL_BATCH_ML,
+  MAX_AUTO_FILL_SATURATION_PCT,
+  MAX_BASE_ML_USD_PRICE,
+  MAX_CONFIG_STAKE_ML,
+  MAX_HARVEST_THRESHOLD_ML,
+  MAX_LAUNCH_THRESHOLD_ML,
+  MIN_AUTO_FILL_BATCH_ML,
+  MIN_AUTO_FILL_SATURATION_PCT,
+  MIN_BASE_ML_USD_PRICE,
+  MIN_HARVEST_THRESHOLD_ML,
+  normalizeCalcCostInput,
+  normalizeCalcMarginInput,
+  normalizeCalcPledgeInput,
+  normalizeCalcSelfDelegationInput,
+  OPTIMAL_POOL_SATURATION_CAP_ML_UI,
+  PROTOCOL_MIN_PLEDGE_ML,
+  validateAutoFillMinBatchInput,
+  validateAutoFillTargetSaturationInput,
+  validateBaseMlPriceInput,
+  validateHarvestThresholdInput,
+  validateLaunchThresholdInput,
+  validateTopUpAmountInput,
+  validateUnstakeAmountInput,
+  type LaunchVsManualComparison,
+  type OperatorGuideTopic,
+  type PoolDeployBreakdown,
+} from '../shared/overviewClarity';
+import {
+  MAX_GLOBAL_FLEET_POOLS,
+  type AutoFillPhase,
+  type AutoFillPoolSelection,
+  type HarvestThresholdPreset,
+  type HoldDurationOption,
+  type HudTabId,
+  type LaunchThresholdPreset,
+  type OrchestratorState,
+  type PoolLaunchBehavior,
+  type RewardStrategyMode,
+  type StakingPool,
+  type UnstakeSelfDelegationDestination,
+  type UnstakeSelfDelegationMode,
+} from '../shared/types';
+
+interface CommandCenterProps {
+  state: OrchestratorState;
+  advancedMode: boolean;
+  onUpdateRewardStrategy: (partial: {
+    mode?: RewardStrategyMode;
+    maxPoolCap?: number;
+    sweepThresholdMl?: number;
+    harvestThresholdMl?: number;
+    harvestThresholdUsd?: number;
+    harvestPreset?: HarvestThresholdPreset;
+    customLaunchThresholdMl?: number;
+    customLaunchThresholdUsd?: number;
+    launchSelfDelegationMl?: number;
+    launchPreset?: LaunchThresholdPreset;
+    launchBehavior?: PoolLaunchBehavior;
+    autoAdjustWithPrice?: boolean;
+    baseMlUsdPrice?: number;
+    autoFillTargetSaturationPct?: number;
+    autoFillPoolSelection?: AutoFillPoolSelection;
+    autoFillTargetPoolId?: string | null;
+    autoFillMinBatchMl?: number;
+  }) => Promise<boolean | void>;
+  onLaunchReadyPool: () => Promise<boolean | { ok: boolean; error?: string } | void>;
+  onCreateMainnetPoolConfirmed: (opts?: {
+    count?: number;
+    pledgeMl?: number;
+    selfDelegationMl?: number;
+    costPerBlockMl?: number;
+    marginRatioPct?: number;
+  }) => Promise<boolean | { ok: boolean; error?: string } | void>;
+  onRefreshLiveMlPrice: () => Promise<void>;
+  onRefreshIndexer: () => Promise<void>;
+  onUpdateGlobalConfig: (partial: Partial<OrchestratorState['globalConfig']>) => Promise<boolean | void>;
+  onApplyOptimalPreset: () => Promise<boolean | void>;
+  onApplyFairMarketPreset: () => Promise<boolean | void>;
+  onUpdatePoolPolicy: (
+    poolId: string,
+    updates: {
+      oversaturationThresholdPct?: number;
+      holdPolicy?: HoldDurationOption;
+      selfDelegationMl?: number;
+    }
+  ) => Promise<boolean | void>;
+  onPoolAction: (
+    poolId: string,
+    action:
+      | 'pause_maintenance'
+      | 'resume_staking'
+      | 'decommission_permanent'
+      | 'harvest_now'
+      | 'extend_hold_3d'
+      | 'cancel_hold_indefinite'
+  ) => Promise<boolean | void>;
+  onTopUpPoolSelfDelegation?: (
+    poolId: string,
+    amountMl: number
+  ) => Promise<
+    boolean | { ok: boolean; error?: string; deferred?: boolean; message?: string | null } | void
+  >;
+  onUnstakePoolSelfDelegation?: (
+    poolId: string,
+    opts: {
+      mode: UnstakeSelfDelegationMode;
+      amountMl?: number;
+      destination?: UnstakeSelfDelegationDestination;
+    }
+  ) => Promise<
+    | boolean
+    | {
+        ok: boolean;
+        error?: string;
+        txId?: string | null;
+        unstakedMl?: number;
+        rpcMethod?: 'delegation_withdraw' | 'staking_sweep_delegation' | null;
+        destinationAddress?: string | null;
+      }
+    | void
+  >;
+  onInstallCore: (autoStart?: boolean) => Promise<void>;
+  onStartCore: () => Promise<void>;
+  onStopCore: () => Promise<void>;
+  onRestartCore: () => Promise<void>;
+  onNavigateTab: (tab: HudTabId) => void;
+  onOpenGuide?: (topic?: OperatorGuideTopic) => void;
+}
+
+const EFFECTIVE_CAP_ML = 600_000;
+const FALLBACK_NETWORK_STAKE_ML = 189_000_000;
+const BLOCKS_PER_MONTH = 21_600;
+const PRESET_THRESHOLDS = [100, 105, 115, 125];
+const PRESET_HOLD_DAYS = [1, 3, 7, 14, 30];
+
+type StrategyFieldKey =
+  | 'maxPoolCap'
+  | 'launchTotalMl'
+  | 'harvestMl'
+  | 'basePrice'
+  | 'autoFillSatPct'
+  | 'autoFillMinBatch';
+
+interface NativeModalDialogProps {
+  open: boolean;
+  labelledBy: string;
+  borderClassName: string;
+  busy?: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+function NativeModalDialog({
+  open,
+  labelledBy,
+  borderClassName,
+  busy = false,
+  onClose,
+  children,
+}: NativeModalDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (!el || !open) return;
+    if (!el.open && typeof el.showModal === 'function') {
+      el.showModal();
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={labelledBy}
+      {...({ closedby: busy ? 'none' : 'closerequest' } as Record<string, string>)}
+      onCancel={(e) => {
+        e.preventDefault();
+        if (!busy) onClose();
+      }}
+      onClose={() => {
+        if (busy) {
+          const el = dialogRef.current;
+          if (el && !el.open && typeof el.showModal === 'function') {
+            el.showModal();
+          }
+          return;
+        }
+        onClose();
+      }}
+      className={`m-auto max-h-[90vh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl border bg-[#111827] p-6 text-slate-100 shadow-2xl ${borderClassName}`}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+export interface LaunchReadyConfirmModalProps {
+  open: boolean;
+  breakdown: PoolDeployBreakdown;
+  comparison: LaunchVsManualComparison;
+  nextPoolNumber: number;
+  customLaunchThresholdMl: number;
+  busy: boolean;
+  errorMessage?: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function LaunchReadyConfirmModal({
+  open,
+  breakdown,
+  comparison,
+  nextPoolNumber,
+  customLaunchThresholdMl,
+  busy,
+  errorMessage = null,
+  onCancel,
+  onConfirm,
+}: LaunchReadyConfirmModalProps) {
+  const launchMinFloorMl = breakdown.pledgePerPoolMl + breakdown.feeBufferPerPoolMl;
+  const perPoolSuffix = breakdown.poolCount > 1 ? ' / pool' : '';
+
+  return (
+    <NativeModalDialog
+      open={open}
+      labelledBy="launch-ready-modal-title"
+      borderClassName="border-emerald-500/45"
+      busy={busy}
+      onClose={onCancel}
+    >
+      <div className="flex items-start gap-3">
+        <Rocket className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-2.5 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+              COMPOUND &amp; AUTO-GROW · NOTIFY &amp; HOLD
+            </span>
+          </div>
+          <h1
+            id="launch-ready-modal-title"
+            className="font-display text-lg font-semibold text-white"
+          >
+            Confirm Live Mainnet Launch ({breakdown.poolCount} Pool
+            {breakdown.poolCount === 1 ? '' : 's'})
+          </h1>
+          <p className="leading-relaxed">
+            Broadcasts real <span className="font-mono text-slate-200">staking_create_pool</span>{' '}
+            transaction{breakdown.poolCount === 1 ? '' : 's'} on Mintlayer Mainnet using your
+            Auto-Grow threshold (<span className="font-mono text-emerald-300">{customLaunchThresholdMl.toLocaleString()} ML</span>):
+            fixed <span className="font-mono text-white">{breakdown.pledgePerPoolMl.toLocaleString()} ML</span> pledge plus reserve above{' '}
+            <span className="font-mono text-white">{launchMinFloorMl.toLocaleString()} ML</span> as self-delegation.
+          </p>
+
+          <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5 font-mono text-[11px]">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Pool Count</span>
+              <span className="text-white">
+                {breakdown.poolCount} pool{breakdown.poolCount === 1 ? '' : 's'} (next: Pool #{nextPoolNumber})
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Operator Pledge (Fixed)</span>
+              <span className="text-white">
+                {breakdown.pledgePerPoolMl.toLocaleString()} ML{perPoolSuffix}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Self-Delegation (Auto-Grow)</span>
+              <span className="text-sky-300">
+                {breakdown.selfDelegationPerPoolMl.toLocaleString()} ML{perPoolSuffix}
+                {breakdown.selfDelegationPerPoolMl === 0 ? ' (Pure Compound)' : ''}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Fee Buffer</span>
+              <span className="text-slate-200">{breakdown.feeBufferPerPoolMl.toLocaleString()} ML / pool</span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-300">Total Reserve Required</span>
+              <span className="font-semibold text-emerald-300">
+                {breakdown.totalAllPoolsMl.toLocaleString()} ML
+              </span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-400">Cost per Block (Default)</span>
+              <span className="text-slate-200">{breakdown.costPerBlockMl} ML</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Margin Ratio (Default)</span>
+              <span className="text-slate-200">{breakdown.marginRatioPct}%</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Cold Decommission Dest</span>
+              <span className={breakdown.hasColdAddress ? 'text-amber-300' : 'text-rose-400'}>
+                {breakdown.hasColdAddress
+                  ? formatAddressPreviewEnds(breakdown.coldDecommissionAddress)
+                  : 'Not configured'}
+              </span>
+            </div>
+          </div>
+
+          {comparison.differsInAnyStake && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200">
+              Uses Auto-Grow sizing ({breakdown.pledgePerPoolMl.toLocaleString()} ML pledge +{' '}
+              {breakdown.selfDelegationPerPoolMl.toLocaleString()} ML self-delg), not your manual
+              Deploy Mainnet Pool defaults ({comparison.manualPledgeMl.toLocaleString()} ML +{' '}
+              {comparison.manualSelfDelegationMl.toLocaleString()} ML self-delg).
+            </div>
+          )}
+
+          {!breakdown.hasColdAddress && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span>
+                Configure an external Cold Decommission Address (<span className="font-mono">mtc1…</span>)
+                in Wallets &amp; Custody before launching a Mainnet pool.
+              </span>
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-950/45 px-3 py-2 text-[11px] text-rose-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span className="break-words">{errorMessage}</span>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="mt-5 flex justify-end gap-2.5">
+        <button
+          type="button"
+          autoFocus
+          disabled={busy}
+          onClick={onCancel}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={busy || !breakdown.hasColdAddress}
+          onClick={onConfirm}
+          className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+        >
+          {busy ? 'Launching…' : 'Confirm & Launch'}
+        </button>
+      </div>
+    </NativeModalDialog>
+  );
+}
+
+export interface DeployMainnetPoolConfirmModalProps {
+  open: boolean;
+  breakdown: PoolDeployBreakdown;
+  comparison: LaunchVsManualComparison;
+  isAutoGrowActive: boolean;
+  nextPoolNumber: number;
+  busy: boolean;
+  errorMessage?: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function DeployMainnetPoolConfirmModal({
+  open,
+  breakdown,
+  comparison,
+  isAutoGrowActive,
+  nextPoolNumber,
+  busy,
+  errorMessage = null,
+  onCancel,
+  onConfirm,
+}: DeployMainnetPoolConfirmModalProps) {
+  return (
+    <NativeModalDialog
+      open={open}
+      labelledBy="deploy-pool-modal-title"
+      borderClassName="border-emerald-500/45"
+      busy={busy}
+      onClose={onCancel}
+    >
+      <div className="flex items-start gap-3">
+        <Rocket className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-2.5 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-sky-300">
+              MANUAL DEPLOY · SAVED GLOBAL DEFAULTS
+            </span>
+          </div>
+          <h1
+            id="deploy-pool-modal-title"
+            className="font-display text-lg font-semibold text-white"
+          >
+            Deploy New Live Mainnet Pool (Pool #{nextPoolNumber})
+          </h1>
+          <p className="leading-relaxed">
+            Broadcasts 1 real <span className="font-mono text-slate-200">staking_create_pool</span>{' '}
+            transaction immediately using your saved Global Default Parameters, regardless of Reward Strategy mode or Auto-Grow reserve target.
+          </p>
+
+          <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5 font-mono text-[11px]">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Pool Count</span>
+              <span className="text-white">1 pool (Pool #{nextPoolNumber})</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Operator Pledge (Default)</span>
+              <span className="text-white">{breakdown.pledgePerPoolMl.toLocaleString()} ML</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Self-Delegation (Default)</span>
+              <span className="text-sky-300">
+                {breakdown.selfDelegationPerPoolMl.toLocaleString()} ML
+                {breakdown.selfDelegationPerPoolMl === 0 ? ' (Pure Compound)' : ''}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Fee Buffer</span>
+              <span className="text-slate-200">{breakdown.feeBufferPerPoolMl.toLocaleString()} ML</span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-300">Total Spendable Required</span>
+              <span className="font-semibold text-emerald-300">
+                {breakdown.totalPerPoolMl.toLocaleString()} ML
+              </span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-400">Cost per Block (Default)</span>
+              <span className="text-slate-200">{breakdown.costPerBlockMl} ML</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Margin Ratio (Default)</span>
+              <span className="text-slate-200">{breakdown.marginRatioPct}%</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Cold Decommission Dest</span>
+              <span className={breakdown.hasColdAddress ? 'text-amber-300' : 'text-rose-400'}>
+                {breakdown.hasColdAddress
+                  ? formatAddressPreviewEnds(breakdown.coldDecommissionAddress)
+                  : 'Not configured'}
+              </span>
+            </div>
+          </div>
+
+          {isAutoGrowActive && comparison.differsInAnyStake && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200">
+              Uses your saved Defaults ({breakdown.pledgePerPoolMl.toLocaleString()} ML pledge +{' '}
+              {breakdown.selfDelegationPerPoolMl.toLocaleString()} ML self-delg), rather than
+              Auto-Grow&apos;s Launch Ready size ({comparison.launchPledgeMl.toLocaleString()} ML +{' '}
+              {comparison.launchSelfDelegationMl.toLocaleString()} ML self-delg).
+            </div>
+          )}
+
+          {!breakdown.hasColdAddress && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span>
+                Configure an external Cold Decommission Address (<span className="font-mono">mtc1…</span>)
+                in Wallets &amp; Custody before deploying a Mainnet pool.
+              </span>
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-950/45 px-3 py-2 text-[11px] text-rose-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span className="break-words">{errorMessage}</span>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="mt-5 flex justify-end gap-2.5">
+        <button
+          type="button"
+          autoFocus
+          disabled={busy}
+          onClick={onCancel}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={busy || !breakdown.hasColdAddress}
+          onClick={onConfirm}
+          className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+        >
+          {busy ? 'Broadcasting…' : 'Confirm & Broadcast Pool'}
+        </button>
+      </div>
+    </NativeModalDialog>
+  );
+}
+
+export interface TopUpSelfDelegationModalProps {
+  open: boolean;
+  pool: StakingPool | null;
+  confirmedSpendableMl: number;
+  reservedForOtherPendingStakesMl?: number;
+  mlUsdPrice: number;
+  walletReady: boolean;
+  walletNotReadyReason: string | null;
+  busy: boolean;
+  errorMessage?: string | null;
+  initialAmountMl?: number | null;
+  onCancel: () => void;
+  onConfirm: (amountMl: number) => void;
+}
+
+export function TopUpSelfDelegationModal({
+  open,
+  pool,
+  confirmedSpendableMl,
+  reservedForOtherPendingStakesMl = 0,
+  mlUsdPrice,
+  walletReady,
+  walletNotReadyReason,
+  busy,
+  errorMessage = null,
+  initialAmountMl = null,
+  onCancel,
+  onConfirm,
+}: TopUpSelfDelegationModalProps) {
+  const safeReservedOtherMl =
+    Number.isFinite(reservedForOtherPendingStakesMl) && reservedForOtherPendingStakesMl > 0
+      ? reservedForOtherPendingStakesMl
+      : 0;
+  const effectiveSpendableMl = Math.max(0, confirmedSpendableMl - safeReservedOtherMl);
+  const maxSafeTopUpMl = computeMaxSafeTopUpMl(effectiveSpendableMl);
+  const defaultSuggestedAmount = (targetPool: StakingPool | null): string => {
+    if (typeof initialAmountMl === 'number' && Number.isFinite(initialAmountMl) && initialAmountMl >= 1) {
+      return String(initialAmountMl);
+    }
+    if (!targetPool) return '';
+    const prev = buildTopUpSelfDelegationPreview(targetPool, 0, effectiveSpendableMl);
+    const fill = Math.min(prev.remainingToOptimalCapMl, prev.maxSafeTopUpMl);
+    if (fill >= 1) return String(Math.floor(fill * 100) / 100);
+    return '';
+  };
+
+  const [amountText, setAmountText] = useState<string>(() => defaultSuggestedAmount(pool));
+  const poolIdKey = pool?.id ?? null;
+
+  useEffect(() => {
+    if (open && pool) {
+      setAmountText(defaultSuggestedAmount(pool));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, poolIdKey]);
+
+  if (!open || !pool) return null;
+
+  const validation = validateTopUpAmountInput(amountText, maxSafeTopUpMl);
+  const effectiveAddMl = validation.ok ? validation.value : 0;
+  const showInlineAmountError =
+    !validation.ok && (amountText.trim() !== '' || maxSafeTopUpMl < MANUAL_TOPUP_MIN_ML);
+  const preview = buildTopUpSelfDelegationPreview(pool, effectiveAddMl, effectiveSpendableMl);
+  const capPctLabel =
+    pool.oversaturationThresholdPct > 0 && pool.oversaturationThresholdPct < 100
+      ? `${pool.oversaturationThresholdPct}%`
+      : '100%';
+  const canReachFullCap =
+    preview.remainingToOptimalCapMl >= 1 &&
+    preview.maxSafeTopUpMl >= preview.remainingToOptimalCapMl;
+  const maxSafePresetMl = Math.floor(maxSafeTopUpMl * 100) / 100;
+  const hasPendingHarvest = Boolean(pool.selfDelegation.pendingHarvestTxId);
+  const hasPendingUnstake = Boolean(pool.selfDelegation.pendingUnstakeTxId);
+  const hasQueuedTopUp = (pool.pendingSelfDelegationTargetMl ?? 0) > 0;
+  const canConfirm =
+    !busy &&
+    walletReady &&
+    !hasPendingHarvest &&
+    !hasPendingUnstake &&
+    !hasQueuedTopUp &&
+    validation.ok &&
+    effectiveAddMl >= MANUAL_TOPUP_MIN_ML;
+
+  return (
+    <NativeModalDialog
+      open={open}
+      labelledBy="top-up-self-delg-modal-title"
+      borderClassName="border-violet-500/45"
+      busy={busy}
+      onClose={onCancel}
+    >
+      <div className="flex items-start gap-3">
+        <PlusCircle className="mt-0.5 h-5 w-5 shrink-0 text-violet-400" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-3 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+              LIVE MAINNET · DELEGATION_STAKE
+            </span>
+          </div>
+          <h1
+            id="top-up-self-delg-modal-title"
+            className="font-display text-lg font-semibold text-white"
+          >
+            Top Up Self-Delegation — {pool.label}
+          </h1>
+          <p className="leading-relaxed">
+            Stakes confirmed spendable ML from your PC Staging Wallet directly into{' '}
+            <span className="font-mono text-white">{pool.label}</span>&apos;s self-delegation slot via{' '}
+            <span className="font-mono text-slate-200">delegation_stake</span>
+            {!pool.selfDelegation.delegationId
+              ? ' (automatically running delegation_create first for Account 0)'
+              : ''}. Staking activates on confirmation (~2 min) with zero restart.
+          </p>
+
+          {/* Amount Input + Quick Presets */}
+          <div className="space-y-2 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="top-up-amount-input" className="font-medium text-slate-200">
+                Amount to Add (ML)
+              </label>
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                Staging Spendable: {confirmedSpendableMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+                {' · '}Max Safe: {maxSafeTopUpMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+              </span>
+            </div>
+            <input
+              id="top-up-amount-input"
+              type="number"
+              min={MANUAL_TOPUP_MIN_ML}
+              step="any"
+              disabled={busy}
+              value={amountText}
+              aria-invalid={showInlineAmountError ? 'true' : 'false'}
+              aria-describedby={
+                showInlineAmountError ? 'top-up-amount-help top-up-amount-error' : 'top-up-amount-help'
+              }
+              onChange={(e) => setAmountText(e.target.value)}
+              className={`w-full rounded-lg border bg-[#111827] px-3 py-2 font-mono text-sm text-white ${
+                showInlineAmountError
+                  ? 'border-rose-500/80 bg-rose-950/20'
+                  : 'border-slate-700'
+              }`}
+              placeholder="e.g. 10000"
+            />
+            <div className="flex flex-wrap gap-1.5">
+              {[1_000, 10_000, 50_000].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={busy || maxSafeTopUpMl < preset}
+                  onClick={() => setAmountText(String(preset))}
+                  className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-violet-500/50 hover:text-white disabled:opacity-40"
+                >
+                  +{preset.toLocaleString()} ML
+                </button>
+              ))}
+              {preview.remainingToOptimalCapMl >= 1 && (
+                <button
+                  type="button"
+                  disabled={busy || !canReachFullCap}
+                  title={
+                    canReachFullCap
+                      ? `Fill ${pool.label} to ${capPctLabel} cap (~${preview.optimalCapMl.toLocaleString()} ML)`
+                      : `Requires ${preview.remainingToOptimalCapMl.toLocaleString()} ML spendable to reach ${capPctLabel} cap (use Max Safe to stake all available funds)`
+                  }
+                  onClick={() => setAmountText(String(preview.remainingToOptimalCapMl))}
+                  className="rounded border border-violet-500/45 bg-violet-500/15 px-2 py-1 font-mono text-[11px] font-semibold text-violet-200 hover:bg-violet-500/25 disabled:opacity-40"
+                >
+                  Fill to {capPctLabel} Cap ({preview.remainingToOptimalCapMl.toLocaleString()} ML)
+                </button>
+              )}
+              {maxSafePresetMl >= 1 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setAmountText(String(maxSafePresetMl))}
+                  className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-[11px] text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-40"
+                >
+                  Max Safe ({maxSafePresetMl.toLocaleString()} ML)
+                </button>
+              )}
+            </div>
+            <p id="top-up-amount-help" className="text-[11px] text-slate-400">
+              Retains {MANUAL_TOPUP_GAS_RESERVE_ML_UI} ML gas reserve in Account 0
+              {safeReservedOtherMl > 0
+                ? ` plus ${safeReservedOtherMl.toLocaleString()} ML reserved for other queued self-delegations`
+                : ''}. Withdrawing later triggers Mintlayer&apos;s 7,200-block (~10-day) maturity lock.
+            </p>
+            {showInlineAmountError && !validation.ok && (
+              <p id="top-up-amount-error" className="text-[11px] text-rose-300">
+                {validation.message}
+              </p>
+            )}
+          </div>
+
+          {/* Pre-Broadcast Breakdown */}
+          <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5 font-mono text-[11px]">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Pool ID</span>
+              <span className="text-slate-200">{formatAddressPreviewEnds(pool.poolAddress)}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Delegation Slot</span>
+              <span className="text-sky-300">
+                {pool.selfDelegation.delegationId
+                  ? formatAddressPreviewEnds(pool.selfDelegation.delegationId)
+                  : 'New slot (delegation_create)'}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-400">Amount to Stake</span>
+              <span className="font-semibold text-violet-300">
+                +{effectiveAddMl.toLocaleString(undefined, { maximumFractionDigits: 4 })} ML ({formatUsd(effectiveAddMl * mlUsdPrice)})
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Projected Self-Delegation</span>
+              <span className="text-white">
+                {preview.currentSelfDelegationMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} →{' '}
+                {preview.projectedSelfDelegationMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Projected Total Pool Stake</span>
+              <span className="text-white">
+                {Math.round(preview.currentTotalStakeMl).toLocaleString()} →{' '}
+                {Math.round(preview.projectedTotalStakeMl).toLocaleString()} ML
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Projected Saturation ({OPTIMAL_POOL_SATURATION_CAP_ML_UI.toLocaleString()} ML Cap)</span>
+              <span
+                className={
+                  preview.willExceedOptimalCap
+                    ? 'font-semibold text-rose-400'
+                    : preview.projectedSaturationPct >= 85
+                      ? 'font-semibold text-amber-300'
+                      : 'font-semibold text-emerald-400'
+                }
+              >
+                {preview.currentSaturationPct.toFixed(1)}% → {preview.projectedSaturationPct.toFixed(1)}%
+              </span>
+            </div>
+          </div>
+
+          {!walletReady && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span>{walletNotReadyReason || 'Open and unlock your hot wallet in Wallets & Custody before staking.'}</span>
+            </div>
+          )}
+
+          {hasPendingHarvest && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>
+                A reward harvest withdrawal for {pool.label} is currently confirming in the mempool. Wait for block confirmation (~2 min) before topping up self-delegation.
+              </span>
+            </div>
+          )}
+
+          {hasPendingUnstake && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>
+                A self-delegation unstake/sweep for {pool.label} is currently confirming in the mempool. Wait for block confirmation (~2 min) before topping up self-delegation.
+              </span>
+            </div>
+          )}
+
+          {hasQueuedTopUp && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-violet-500/45 bg-violet-950/35 px-3 py-2 text-[11px] text-violet-100"
+            >
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-300" aria-hidden="true" />
+              <span>
+                {pool.label} already has a queued self-delegation top-up (+{(pool.pendingSelfDelegationTargetMl ?? 0).toLocaleString()} ML) awaiting confirmation.
+              </span>
+            </div>
+          )}
+
+          {effectiveAddMl > 0 && (preview.willExceedOptimalCap || preview.willTripOversaturationThreshold) && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 px-3 py-2 text-[11px] text-amber-100">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>
+                <strong className="text-amber-300">Oversaturation warning:</strong>{' '}
+                Adding {effectiveAddMl.toLocaleString()} ML raises {pool.label} to{' '}
+                <span className="font-mono text-white">{preview.projectedSaturationPct.toFixed(1)}%</span>
+                {preview.willExceedOptimalCap
+                  ? ` (above Mintlayer's ${OPTIMAL_POOL_SATURATION_CAP_ML_UI.toLocaleString()} ML effective balance cap — excess stake dilutes yield)`
+                  : ''}
+                {preview.willTripOversaturationThreshold
+                  ? ` and reaches your ${pool.oversaturationThresholdPct}% oversaturation hold threshold.`
+                  : '.'}
+              </span>
+            </div>
+          )}
+
+          {pool.marginRatioPct >= 100 && (
+            <div className="rounded-lg border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-[11px] text-sky-200">
+              This pool has 100% Margin Ratio: adding self-delegation increases total pool stake toward the 599,990 ML cap so you capture more blocks, while all block rewards compound directly into pool pledge.
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-950/45 px-3 py-2 text-[11px] text-rose-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span className="break-words">{errorMessage}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-5 flex justify-end gap-2.5">
+        <button
+          type="button"
+          autoFocus
+          disabled={busy}
+          onClick={onCancel}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!canConfirm}
+          onClick={() => {
+            if (canConfirm) onConfirm(effectiveAddMl);
+          }}
+          className="rounded-lg bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+        >
+          {busy
+            ? 'Staking…'
+            : effectiveAddMl >= MANUAL_TOPUP_MIN_ML
+              ? `Confirm & Stake +${effectiveAddMl.toLocaleString()} ML`
+              : 'Confirm & Stake'}
+        </button>
+      </div>
+    </NativeModalDialog>
+  );
+}
+
+export interface UnstakeSelfDelegationModalProps {
+  open: boolean;
+  pool: StakingPool | null;
+  mainWalletAddress: string;
+  stagingWalletAddress: string;
+  confirmedSpendableMl: number;
+  mlUsdPrice: number;
+  walletReady: boolean;
+  walletNotReadyReason: string | null;
+  autoFillActiveWithAutopilot?: boolean;
+  busy: boolean;
+  errorMessage?: string | null;
+  initialMode?: UnstakeSelfDelegationMode;
+  initialDestination?: UnstakeSelfDelegationDestination;
+  initialAmountMl?: number | null;
+  onCancel: () => void;
+  onConfirm: (opts: {
+    mode: UnstakeSelfDelegationMode;
+    amountMl?: number;
+    destination: UnstakeSelfDelegationDestination;
+  }) => void;
+}
+
+export function UnstakeSelfDelegationModal({
+  open,
+  pool,
+  mainWalletAddress,
+  stagingWalletAddress,
+  confirmedSpendableMl,
+  mlUsdPrice,
+  walletReady,
+  walletNotReadyReason,
+  autoFillActiveWithAutopilot = false,
+  busy,
+  errorMessage = null,
+  initialMode,
+  initialDestination = 'main_wallet',
+  initialAmountMl = null,
+  onCancel,
+  onConfirm,
+}: UnstakeSelfDelegationModalProps) {
+  const isDecommissionedPool =
+    pool?.state === 'UNBONDING_LOCK' || pool?.state === 'SWEPT_COMPLETE';
+  const totalAvailableMl = getPoolSelfDelegationTotalMl(pool);
+  const canUsePartial = !isDecommissionedPool && totalAvailableMl >= MANUAL_UNSTAKE_MIN_ML;
+  const resolveDefaultMode = (): UnstakeSelfDelegationMode => {
+    if (!canUsePartial) return 'full';
+    if (initialMode === 'full' || initialMode === 'partial') return initialMode;
+    return 'partial';
+  };
+  const resolveDefaultAmount = (): string => {
+    if (typeof initialAmountMl === 'number' && Number.isFinite(initialAmountMl) && initialAmountMl >= 1) {
+      return String(initialAmountMl);
+    }
+    if (!pool || !canUsePartial) return '';
+    const half = Math.floor((totalAvailableMl / 2) * 100) / 100;
+    if (half >= 1) return String(half);
+    return String(Math.floor(totalAvailableMl * 100) / 100);
+  };
+  const resolveDefaultDestination = (): UnstakeSelfDelegationDestination => {
+    const hasMain = mainWalletAddress.trim().length > 0;
+    const hasStaging = stagingWalletAddress.trim().length > 0;
+    if (initialDestination === 'staging_wallet' && hasStaging) return 'staging_wallet';
+    if (hasMain) return 'main_wallet';
+    if (hasStaging) return 'staging_wallet';
+    return 'main_wallet';
+  };
+
+  const [mode, setMode] = useState<UnstakeSelfDelegationMode>(() => resolveDefaultMode());
+  const [destination, setDestination] = useState<UnstakeSelfDelegationDestination>(() =>
+    resolveDefaultDestination()
+  );
+  const [amountText, setAmountText] = useState<string>(() => resolveDefaultAmount());
+  const poolIdKey = pool?.id ?? null;
+
+  useEffect(() => {
+    if (open && pool) {
+      setMode(resolveDefaultMode());
+      setDestination(resolveDefaultDestination());
+      setAmountText(resolveDefaultAmount());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, poolIdKey, isDecommissionedPool]);
+
+  if (!open || !pool) return null;
+
+  const effectiveMode: UnstakeSelfDelegationMode = canUsePartial ? mode : 'full';
+  const validation =
+    effectiveMode === 'partial'
+      ? validateUnstakeAmountInput(amountText, totalAvailableMl)
+      : totalAvailableMl > 0
+        ? ({ ok: true, value: totalAvailableMl } as const)
+        : ({
+            ok: false,
+            reason: 'below_min' as const,
+            message: 'No self-delegation balance is currently available to sweep.',
+          } as const);
+  const effectiveWithdrawMl =
+    effectiveMode === 'full'
+      ? totalAvailableMl
+      : validation.ok
+        ? validation.value
+        : 0;
+  const showInlineAmountError =
+    effectiveMode === 'partial' && !validation.ok && amountText.trim() !== '';
+  const preview = buildUnstakeSelfDelegationPreview(pool, effectiveMode, effectiveWithdrawMl);
+
+  const cleanMain = mainWalletAddress.trim();
+  const cleanStaging = stagingWalletAddress.trim();
+  const selectedDestAddr = destination === 'staging_wallet' ? cleanStaging : cleanMain;
+  const hasSelectedDest = selectedDestAddr.length > 0;
+  const hasPendingHarvest = Boolean(pool.selfDelegation.pendingHarvestTxId);
+  const hasPendingUnstake = Boolean(pool.selfDelegation.pendingUnstakeTxId);
+  const hasQueuedTopUp = (pool.pendingSelfDelegationTargetMl ?? 0) > 0;
+  const canConfirm =
+    !busy &&
+    walletReady &&
+    hasSelectedDest &&
+    !hasPendingHarvest &&
+    !hasPendingUnstake &&
+    !hasQueuedTopUp &&
+    validation.ok &&
+    effectiveWithdrawMl > 0;
+
+  return (
+    <NativeModalDialog
+      open={open}
+      labelledBy="unstake-self-delg-modal-title"
+      borderClassName="border-amber-500/45"
+      busy={busy}
+      onClose={onCancel}
+    >
+      <div className="flex items-start gap-3">
+        <MinusCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-3 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200">
+              {isDecommissionedPool
+                ? 'POST-DECOMMISSION RECOVERY · STAKING_SWEEP_DELEGATION'
+                : effectiveMode === 'full'
+                  ? 'LIVE MAINNET · STAKING_SWEEP_DELEGATION'
+                  : 'LIVE MAINNET · DELEGATION_WITHDRAW'}
+            </span>
+          </div>
+          <h1
+            id="unstake-self-delg-modal-title"
+            className="font-display text-lg font-semibold text-white"
+          >
+            {isDecommissionedPool
+              ? `Sweep Remaining Self-Delegation — ${pool.label}`
+              : `Unstake Self-Delegation — ${pool.label}`}
+          </h1>
+          <p className="leading-relaxed">
+            {isDecommissionedPool ? (
+              <>
+                Sweeps all remaining self-delegated ML out of decommissioned{' '}
+                <span className="font-mono text-white">{pool.label}</span> via{' '}
+                <span className="font-mono text-slate-200">staking_sweep_delegation</span> so your
+                7,200-block (~10-day) maturity countdown begins immediately.
+              </>
+            ) : (
+              <>
+                Withdraws self-delegated ML from <span className="font-mono text-white">{pool.label}</span>{' '}
+                <strong className="text-emerald-300">without decommissioning the pool</strong> (your
+                pool stays online signing blocks). Withdrawn ML enters Mintlayer&apos;s protocol{' '}
+                <strong className="text-amber-300">7,200-block (~10-day) maturity lock</strong>{' '}
+                before becoming spendable.
+              </>
+            )}
+          </p>
+
+          {/* Mode Selector (Active Pools Only) */}
+          {!isDecommissionedPool && (
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Unstake mode">
+              <button
+                type="button"
+                disabled={busy || !canUsePartial}
+                aria-pressed={effectiveMode === 'partial'}
+                onClick={() => setMode('partial')}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-40 ${
+                  effectiveMode === 'partial'
+                    ? 'border-amber-500/70 bg-amber-500/15 text-white'
+                    : 'border-slate-700 bg-[#0b1120] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <div className="font-semibold">Partial Unstake</div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  delegation_withdraw · custom ML
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={busy || totalAvailableMl <= 0}
+                aria-pressed={effectiveMode === 'full'}
+                onClick={() => setMode('full')}
+                className={`rounded-lg border px-3 py-2 text-left transition-colors disabled:opacity-40 ${
+                  effectiveMode === 'full'
+                    ? 'border-amber-500/70 bg-amber-500/15 text-white'
+                    : 'border-slate-700 bg-[#0b1120] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <div className="font-semibold">Unstake All (Full Sweep)</div>
+                <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                  staking_sweep_delegation · 0 dust
+                </div>
+              </button>
+            </div>
+          )}
+
+          {/* Partial Amount Input + Presets */}
+          {effectiveMode === 'partial' && (
+            <div className="space-y-2 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="unstake-amount-input" className="font-medium text-slate-200">
+                  Amount to Unstake (ML)
+                </label>
+                <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                  Available: {totalAvailableMl.toLocaleString(undefined, { maximumFractionDigits: 4 })} ML
+                </span>
+              </div>
+              <input
+                id="unstake-amount-input"
+                type="number"
+                min={MANUAL_UNSTAKE_MIN_ML}
+                step="any"
+                disabled={busy}
+                value={amountText}
+                aria-invalid={showInlineAmountError ? 'true' : 'false'}
+                aria-describedby={
+                  showInlineAmountError
+                    ? 'unstake-amount-help unstake-amount-error'
+                    : 'unstake-amount-help'
+                }
+                onChange={(e) => setAmountText(e.target.value)}
+                className={`w-full rounded-lg border bg-[#111827] px-3 py-2 font-mono text-sm text-white ${
+                  showInlineAmountError
+                    ? 'border-rose-500/80 bg-rose-950/20'
+                    : 'border-slate-700'
+                }`}
+                placeholder="e.g. 10000"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {[0.25, 0.5, 0.75].map((frac) => {
+                  const presetVal = Math.floor(totalAvailableMl * frac * 100) / 100;
+                  return (
+                    <button
+                      key={frac}
+                      type="button"
+                      disabled={busy || presetVal < MANUAL_UNSTAKE_MIN_ML}
+                      onClick={() => setAmountText(String(presetVal))}
+                      className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-[11px] text-slate-200 hover:border-amber-500/50 hover:text-white disabled:opacity-40"
+                    >
+                      {Math.round(frac * 100)}% ({presetVal.toLocaleString()} ML)
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  disabled={busy || totalAvailableMl < MANUAL_UNSTAKE_MIN_ML}
+                  onClick={() => setMode('full')}
+                  className="rounded border border-amber-500/45 bg-amber-500/15 px-2 py-1 font-mono text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
+                >
+                  100% Full Sweep ({totalAvailableMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML)
+                </button>
+              </div>
+              <p id="unstake-amount-help" className="text-[11px] text-slate-400">
+                Accrued delegation rewards realize first (logged as taxable harvest income), then staked
+                principal (non-taxable capital return). To empty 100% with 0 dust or 0 ML gas balance,
+                select Unstake All (Full Sweep).
+              </p>
+              {showInlineAmountError && !validation.ok && (
+                <p id="unstake-amount-error" className="text-[11px] text-rose-300">
+                  {validation.message}
+                </p>
+              )}
+            </div>
+          )}
+
+          {/* Destination Selector (strict verified wallet choices only) */}
+          <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+            <div className="font-medium text-slate-200">
+              Payout Destination (Unlocks after 7,200 blocks / ~10 days)
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="Unstake destination">
+              <button
+                type="button"
+                disabled={busy || !cleanMain}
+                aria-pressed={destination === 'main_wallet'}
+                onClick={() => setDestination('main_wallet')}
+                className={`rounded-lg border px-2.5 py-2 text-left transition-colors disabled:opacity-40 ${
+                  destination === 'main_wallet'
+                    ? 'border-sky-500/70 bg-sky-500/15 text-white'
+                    : 'border-slate-700 bg-[#111827] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <div className="font-semibold">Main Wallet (Default)</div>
+                <div className="mt-0.5 font-mono text-[10px] text-sky-300">
+                  {cleanMain ? formatAddressPreviewEnds(cleanMain) : 'Not configured in Wallets'}
+                </div>
+              </button>
+              <button
+                type="button"
+                disabled={busy || !cleanStaging}
+                aria-pressed={destination === 'staging_wallet'}
+                onClick={() => setDestination('staging_wallet')}
+                className={`rounded-lg border px-2.5 py-2 text-left transition-colors disabled:opacity-40 ${
+                  destination === 'staging_wallet'
+                    ? 'border-violet-500/70 bg-violet-500/15 text-white'
+                    : 'border-slate-700 bg-[#111827] text-slate-300 hover:border-slate-500'
+                }`}
+              >
+                <div className="font-semibold">PC Staging Wallet (Re-Stake)</div>
+                <div className="mt-0.5 font-mono text-[10px] text-violet-300">
+                  {cleanStaging ? formatAddressPreviewEnds(cleanStaging) : 'Hot wallet address unavailable'}
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Pre-Broadcast Breakdown */}
+          <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5 font-mono text-[11px]">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Pool ID</span>
+              <span className="text-slate-200">{formatAddressPreviewEnds(pool.poolAddress)}</span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Delegation Slot</span>
+              <span className="text-sky-300">
+                {pool.selfDelegation.delegationId
+                  ? formatAddressPreviewEnds(pool.selfDelegation.delegationId)
+                  : 'Verified via delegation_list_ids'}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">RPC Method</span>
+              <span className="text-amber-200">{preview.rpcMethodLabel}</span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-400">Amount to Unstake</span>
+              <span className="font-semibold text-amber-300">
+                -{preview.withdrawAmountMl.toLocaleString(undefined, { maximumFractionDigits: 6 })} ML (
+                {formatUsd(preview.withdrawAmountMl * mlUsdPrice)})
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Principal / Accrued Rewards</span>
+              <span className="text-slate-200">
+                {preview.estimatedPrincipalPortionMl.toLocaleString(undefined, { maximumFractionDigits: 4 })} ML principal
+                {preview.estimatedRewardsPortionMl > 0
+                  ? ` + ${preview.estimatedRewardsPortionMl.toLocaleString(undefined, { maximumFractionDigits: 4 })} ML rewards`
+                  : ''}
+              </span>
+            </div>
+            {!isDecommissionedPool && (
+              <>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400">Projected Self-Delegation</span>
+                  <span className="text-white">
+                    {preview.currentSelfDelegationMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} →{' '}
+                    {preview.projectedSelfDelegationMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-400">Projected Pool Saturation</span>
+                  <span className="text-emerald-300">
+                    {preview.currentSaturationPct.toFixed(1)}% → {preview.projectedSaturationPct.toFixed(1)}%
+                  </span>
+                </div>
+              </>
+            )}
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Protocol Maturity Lock</span>
+              <span className="text-amber-300">7,200 blocks (~10 days)</span>
+            </div>
+          </div>
+
+          {!walletReady && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span>
+                {walletNotReadyReason || 'Open and unlock your hot wallet in Wallets & Custody before unstaking.'}
+              </span>
+            </div>
+          )}
+
+          {!hasSelectedDest && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/45 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span>
+                Selected payout wallet address is not configured. Configure your Main Wallet in Wallets &amp; Custody or select PC Staging Wallet.
+              </span>
+            </div>
+          )}
+
+          {(hasPendingHarvest || hasPendingUnstake || hasQueuedTopUp) && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/45 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>
+                {hasPendingUnstake
+                  ? `An unstake/sweep for ${pool.label} is already pending confirmation.`
+                  : hasPendingHarvest
+                    ? `A reward harvest for ${pool.label} is confirming in the mempool.`
+                    : `${pool.label} has a queued self-delegation top-up awaiting confirmation.`}{' '}
+                Wait for block confirmation (~2 min) before submitting another delegation transaction.
+              </span>
+            </div>
+          )}
+
+          {effectiveMode === 'partial' && confirmedSpendableMl < 0.05 && (
+            <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-100">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" aria-hidden="true" />
+              <span>
+                Partial <span className="font-mono">delegation_withdraw</span> pays its small network fee
+                (~0.01 ML) from PC Staging Wallet UTXOs (currently{' '}
+                {confirmedSpendableMl.toLocaleString(undefined, { maximumFractionDigits: 4 })} ML). If your
+                Staging balance is 0 ML, switch to <strong className="text-white">Unstake All (Full Sweep)</strong>,
+                which deducts the fee directly from the delegation balance.
+              </span>
+            </div>
+          )}
+
+          {autoFillActiveWithAutopilot && !isDecommissionedPool && (
+            <div className="flex items-start gap-2 rounded-lg border border-violet-500/40 bg-violet-950/25 px-3 py-2 text-[11px] text-violet-100">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-300" aria-hidden="true" />
+              <span>
+                <strong className="text-violet-200">Auto-Fill Existing Pools is ON:</strong>{' '}
+                Autopilot automatically re-stakes spendable PC Staging Wallet ML into unfilled target pools.
+                {destination === 'staging_wallet'
+                  ? ' Funds maturing back into PC Staging Wallet will be auto-staked again unless you switch strategy or pause Autopilot.'
+                  : ' Unstaking to your Main Wallet keeps these funds safely outside the PC Staging Wallet.'}
+              </span>
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/50 bg-rose-950/45 px-3 py-2 text-[11px] text-rose-100"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+              <span className="break-words">{errorMessage}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-5 flex justify-end gap-2.5">
+        <button
+          type="button"
+          autoFocus
+          disabled={busy}
+          onClick={onCancel}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={!canConfirm}
+          onClick={() => {
+            if (canConfirm) {
+              onConfirm({
+                mode: effectiveMode,
+                ...(effectiveMode === 'partial' ? { amountMl: effectiveWithdrawMl } : {}),
+                destination,
+              });
+            }
+          }}
+          className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+        >
+          {busy
+            ? effectiveMode === 'full'
+              ? 'Sweeping…'
+              : 'Unstaking…'
+            : effectiveMode === 'full'
+              ? `Confirm & Sweep ${effectiveWithdrawMl.toLocaleString(undefined, { maximumFractionDigits: effectiveWithdrawMl > 0 && effectiveWithdrawMl < 1 ? 6 : 2 })} ML`
+              : `Confirm & Unstake -${effectiveWithdrawMl.toLocaleString(undefined, { maximumFractionDigits: effectiveWithdrawMl > 0 && effectiveWithdrawMl < 1 ? 6 : 2 })} ML`}
+        </button>
+      </div>
+    </NativeModalDialog>
+  );
+}
+
+export interface AutoFillModeConfirmModalProps {
+  open: boolean;
+  targetSaturationPct: number;
+  targetCapMl: number;
+  poolSelection: AutoFillPoolSelection;
+  selectedPoolLabel: string | null;
+  harvestThresholdMl: number;
+  minBatchMl: number;
+  customLaunchThresholdMl: number;
+  confirmedSpendableMl?: number;
+  activePoolCount?: number;
+  autoFillPhase?: AutoFillPhase;
+  activeTargetPoolLabel?: string | null;
+  remainingToTargetMl?: number | null;
+  reservedPendingSelfDelegationMl?: number;
+  autopilotEnabled: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
+export function AutoFillModeConfirmModal({
+  open,
+  targetSaturationPct,
+  targetCapMl,
+  poolSelection,
+  selectedPoolLabel,
+  harvestThresholdMl,
+  minBatchMl,
+  customLaunchThresholdMl,
+  confirmedSpendableMl = 0,
+  activePoolCount = 0,
+  autoFillPhase = 'filling_pool',
+  activeTargetPoolLabel = null,
+  remainingToTargetMl = null,
+  reservedPendingSelfDelegationMl = 0,
+  autopilotEnabled,
+  busy,
+  onCancel,
+  onConfirm,
+}: AutoFillModeConfirmModalProps) {
+  const safeSpendableMl =
+    Number.isFinite(confirmedSpendableMl) && confirmedSpendableMl > 0 ? confirmedSpendableMl : 0;
+  const safeMinBatchMl = Math.max(1, Number.isFinite(minBatchMl) ? minBatchMl : 1);
+  const safeActivePools =
+    Number.isFinite(activePoolCount) && activePoolCount >= 0 ? Math.floor(activePoolCount) : 0;
+  const dynamicGasReserveMl = Math.max(2, safeActivePools * 0.5 + 2);
+  const safeReservedPendingMl =
+    Number.isFinite(reservedPendingSelfDelegationMl) && reservedPendingSelfDelegationMl > 0
+      ? reservedPendingSelfDelegationMl
+      : 0;
+  const totalReservedMl = dynamicGasReserveMl + safeReservedPendingMl;
+  const netAvailableAfterReserveMl = Math.max(0, safeSpendableMl - totalReservedMl);
+  const hasRemainingHeadroom =
+    typeof remainingToTargetMl === 'number' &&
+    Number.isFinite(remainingToTargetMl) &&
+    remainingToTargetMl > 0;
+  const isFinalCapCompletion =
+    hasRemainingHeadroom &&
+    remainingToTargetMl >= 1 &&
+    remainingToTargetMl < safeMinBatchMl &&
+    netAvailableAfterReserveMl >= remainingToTargetMl;
+  const willStakeNextTick =
+    autoFillPhase === 'filling_pool' &&
+    (netAvailableAfterReserveMl >= safeMinBatchMl || isFinalCapCompletion);
+  const estimatedStakeMl = willStakeNextTick
+    ? Math.floor(
+        (hasRemainingHeadroom
+          ? Math.min(netAvailableAfterReserveMl, remainingToTargetMl)
+          : netAvailableAfterReserveMl) * 100
+      ) / 100
+    : 0;
+  const showStagingBalanceDisclosure = safeSpendableMl >= safeMinBatchMl;
+  const targetPoolPhrase =
+    poolSelection === 'selected_pool'
+      ? selectedPoolLabel || activeTargetPoolLabel || 'your selected target pool'
+      : activeTargetPoolLabel
+        ? `${activeTargetPoolLabel} (lowest-saturation active pool)`
+        : 'your lowest-saturation active pool';
+
+  return (
+    <NativeModalDialog
+      open={open}
+      labelledBy="autofill-mode-modal-title"
+      borderClassName="border-violet-500/45"
+      busy={busy}
+      onClose={onCancel}
+    >
+      <div className="flex items-start gap-3">
+        <Layers className="mt-0.5 h-5 w-5 shrink-0 text-violet-400" aria-hidden="true" />
+        <div className="min-w-0 flex-1 space-y-2.5 text-xs text-slate-300">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-violet-200">
+              STRATEGY #3 · AUTO-FILL EXISTING POOLS
+            </span>
+          </div>
+          <h1
+            id="autofill-mode-modal-title"
+            className="font-display text-lg font-semibold text-white"
+          >
+            Confirm Switch to Auto-Fill Existing Pools
+          </h1>
+          <p className="leading-relaxed">
+            Unfilled target pool(s) keep their own rewards compounding in-place with zero 10-day harvest lockup and zero fees.
+            Rewards (&gt;= <span className="font-mono text-white">{harvestThresholdMl.toLocaleString()} ML</span>) harvested from
+            already-full pools (or non-target pools in Selected Pool mode) route to your PC Staging Wallet, and confirmed spendable ML
+            above your dynamic gas reserve automatically stakes via{' '}
+            <span className="font-mono text-slate-200">delegation_stake</span> when Autopilot is ON and your hot wallet is unlocked.
+          </p>
+          <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5 font-mono text-[11px]">
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Pool Target Rule</span>
+              <span className="text-violet-300">
+                {poolSelection === 'selected_pool'
+                  ? selectedPoolLabel
+                    ? `Selected (${selectedPoolLabel})`
+                    : 'Selected Pool (choose after switch)'
+                  : 'Lowest-Saturation Active Pool'}
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Target Saturation Cap</span>
+              <span className="text-white">
+                {targetSaturationPct}% (~{targetCapMl.toLocaleString()} ML)
+              </span>
+            </div>
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Min Auto-Stake Batch</span>
+              <span className="text-slate-200">{minBatchMl.toLocaleString()} ML</span>
+            </div>
+            <div className="flex justify-between gap-2 border-t border-slate-800 pt-1.5">
+              <span className="text-slate-400">Once Target Pool(s) Full</span>
+              <span className="text-emerald-300">
+                Accumulate to {customLaunchThresholdMl.toLocaleString()} ML (Notify &amp; Hold)
+              </span>
+            </div>
+          </div>
+          {showStagingBalanceDisclosure && (
+            <div className="flex items-start gap-2 rounded-lg border border-violet-500/40 bg-violet-950/30 px-3 py-2 text-[11px] text-violet-100">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-300" aria-hidden="true" />
+              <span>
+                <strong className="text-white">Existing Staging Wallet Balance:</strong>{' '}
+                Your PC Staging Wallet (Account 0) currently holds{' '}
+                <span className="font-mono font-semibold text-white">
+                  {safeSpendableMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+                </span>{' '}
+                confirmed spendable.{' '}
+                {autoFillPhase === 'accumulating_next_pool' || autoFillPhase === 'saturated_at_cap' ? (
+                  <>
+                    Because your target pool(s) are already at your {targetSaturationPct}% saturation cap,
+                    Autopilot will <strong className="text-white">not</strong> stake this balance on the next tick —
+                    it remains in PC Staging Wallet toward your{' '}
+                    <span className="font-mono text-white">{customLaunchThresholdMl.toLocaleString()} ML</span>{' '}
+                    next-pool reserve (retaining the dynamic{' '}
+                    <span className="font-mono text-violet-200">{dynamicGasReserveMl.toLocaleString()} ML</span>{' '}
+                    gas reserve). If a target pool later opens headroom below cap, Autopilot will stake spendable ML
+                    via <span className="font-mono">delegation_stake</span> (withdrawing staked self-delegation triggers
+                    Mintlayer&apos;s 7,200-block (~10-day) maturity lock).
+                  </>
+                ) : autoFillPhase === 'awaiting_pool_or_funds' ? (
+                  <>
+                    No active unfilled target pool is ready to auto-fill yet — once an active target pool has headroom
+                    below your {targetSaturationPct}% cap{' '}
+                    {autopilotEnabled
+                      ? '(with your hot wallet unlocked)'
+                      : 'and you turn Autopilot ON (with your hot wallet unlocked)'}
+                    , Autopilot will stake spendable ML via <span className="font-mono">delegation_stake</span> while
+                    retaining the dynamic{' '}
+                    <span className="font-mono text-violet-200">{dynamicGasReserveMl.toLocaleString()} ML</span>{' '}
+                    gas reserve. Withdrawing staked self-delegation later triggers Mintlayer&apos;s 7,200-block (~10-day) maturity lock.
+                  </>
+                ) : willStakeNextTick ? (
+                  <>
+                    {autopilotEnabled
+                      ? 'On the next Autopilot tick, Autopilot will stake'
+                      : 'Once you turn Autopilot ON (with your hot wallet unlocked), Autopilot will stake'}{' '}
+                    up to{' '}
+                    <span className="font-mono font-semibold text-white">
+                      ~{estimatedStakeMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+                    </span>{' '}
+                    into {targetPoolPhrase} via <span className="font-mono">delegation_stake</span> (up to its target saturation cap)
+                    while retaining the dynamic{' '}
+                    <span className="font-mono text-violet-200">{dynamicGasReserveMl.toLocaleString()} ML</span>{' '}
+                    gas reserve
+                    {safeReservedPendingMl > 0
+                      ? ` (+${safeReservedPendingMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML queued self-delegation reserve)`
+                      : ''}
+                    . Withdrawing staked self-delegation later triggers Mintlayer&apos;s 7,200-block (~10-day) maturity lock.
+                  </>
+                ) : (
+                  <>
+                    After retaining the dynamic{' '}
+                    <span className="font-mono text-violet-200">{dynamicGasReserveMl.toLocaleString()} ML</span>{' '}
+                    gas reserve
+                    {safeReservedPendingMl > 0
+                      ? ` (+${safeReservedPendingMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML queued self-delegation reserve)`
+                      : ''}
+                    , net stakeable balance (
+                    <span className="font-mono text-white">
+                      ~{netAvailableAfterReserveMl.toLocaleString(undefined, { maximumFractionDigits: 2 })} ML
+                    </span>
+                    ) is below your <span className="font-mono text-white">{safeMinBatchMl.toLocaleString()} ML</span>{' '}
+                    Min Auto-Stake Batch — Autopilot will wait until net spendable reaches{' '}
+                    {safeMinBatchMl.toLocaleString()} ML (or finishes capping {targetPoolPhrase}) before staking via{' '}
+                    <span className="font-mono">delegation_stake</span>. Withdrawing staked self-delegation later triggers
+                    Mintlayer&apos;s 7,200-block (~10-day) maturity lock.
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          {!autopilotEnabled && (
+            <div className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-100">
+              Autopilot is currently OFF — switching saves your Auto-Fill configuration, and no automatic{' '}
+              <span className="font-mono">delegation_stake</span> broadcasts will occur until you turn Autopilot ON.
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="mt-5 flex justify-end gap-2.5">
+        <button
+          type="button"
+          autoFocus
+          disabled={busy}
+          onClick={onCancel}
+          className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-40"
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onConfirm}
+          className="rounded-lg bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+        >
+          {busy ? 'Switching…' : 'Confirm Auto-Fill Mode'}
+        </button>
+      </div>
+    </NativeModalDialog>
+  );
+}
+
+function getTrafficLightMeta(
+  pool: StakingPool,
+  observedBlockTimeSec = 120,
+  elapsedSinceAnchorSec = 0,
+  nowMs?: number,
+  currentHeight?: number | null,
+  anchorMs?: number
+): {
+  label: string;
+  toneText: string;
+  toneBorder: string;
+} {
+  switch (pool.state) {
+    case 'CREATING_POOL':
+      return {
+        label: 'Confirming on Mainnet (~2 min)',
+        toneText: 'text-sky-300',
+        toneBorder: 'border-sky-500/45',
+      };
+    case 'STAKING_ACTIVE':
+      return {
+        label: 'Healthy & Signing',
+        toneText: 'text-emerald-400',
+        toneBorder: 'border-emerald-500/35',
+      };
+    case 'OVERSATURATED_HOLD':
+      return {
+        label:
+          pool.holdPolicy.type === 'indefinite'
+            ? 'Oversaturated · Indefinite Hold'
+            : `Oversaturation Timer: ${formatCountdownSeconds(pool.holdRemainingSeconds)} left`,
+        toneText: 'text-amber-300',
+        toneBorder: 'border-amber-500/45',
+      };
+    case 'PAUSED_MAINTENANCE':
+      return {
+        label: 'Paused (No Lockup)',
+        toneText: 'text-sky-400',
+        toneBorder: 'border-sky-500/40',
+      };
+    case 'DECOMMISSIONING':
+      return {
+        label: 'Awaiting Cold Signature (Open Wallets)',
+        toneText: 'text-amber-300',
+        toneBorder: 'border-amber-500/50',
+      };
+    case 'UNBONDING_LOCK': {
+      const cd = formatUnbondingCountdown({
+        blocksRemaining: pool.unbondingBlocksRemaining,
+        totalBlocks: pool.unbondingTotalBlocks,
+        startHeight: pool.unbondingStartHeight,
+        currentHeight,
+        blockTimeSeconds: observedBlockTimeSec,
+        elapsedSinceAnchorSec,
+        anchorMs,
+        nowMs,
+      });
+      return {
+        label: cd.isMatured
+          ? 'Unbonding: Matured (0 blocks)'
+          : `Unbonding: ~${cd.etaShort} left (${cd.remainingBlocks.toLocaleString()} ${cd.remainingBlocks === 1 ? 'block' : 'blocks'})`,
+        toneText: cd.isMatured ? 'text-emerald-400' : 'text-rose-400',
+        toneBorder: cd.isMatured ? 'border-emerald-500/45' : 'border-rose-500/45',
+      };
+    }
+    case 'SWEPT_COMPLETE':
+      return {
+        label: 'Completed · Swept to Cold Wallet',
+        toneText: 'text-slate-400',
+        toneBorder: 'border-slate-700',
+      };
+    default:
+      return {
+        label: pool.state.replace(/_/g, ' '),
+        toneText: 'text-slate-300',
+        toneBorder: 'border-slate-700',
+      };
+  }
+}
+
+export function CommandCenter({
+  state,
+  advancedMode,
+  onUpdateRewardStrategy,
+  onLaunchReadyPool,
+  onCreateMainnetPoolConfirmed,
+  onRefreshLiveMlPrice,
+  onRefreshIndexer,
+  onUpdateGlobalConfig,
+  onApplyOptimalPreset,
+  onApplyFairMarketPreset,
+  onUpdatePoolPolicy,
+  onPoolAction,
+  onTopUpPoolSelfDelegation,
+  onUnstakePoolSelfDelegation,
+  onInstallCore,
+  onStartCore,
+  onStopCore,
+  onRestartCore,
+  onNavigateTab,
+  onOpenGuide,
+}: CommandCenterProps) {
+  const rs = state.rewardStrategy;
+  const cfg = state.globalConfig;
+  const price = rs.effectiveMlUsdPrice || cfg.referenceMlUsdPrice;
+  const unit = 'ML';
+  const activePools = state.pools.filter((p) => p.state !== 'SWEPT_COMPLETE');
+  const unbondingPools = state.pools
+    .filter((p) => p.state === 'UNBONDING_LOCK')
+    .sort((a, b) => a.unbondingBlocksRemaining - b.unbondingBlocksRemaining);
+  const unbondingPoolKeys = new Set<string>();
+  for (const p of unbondingPools) {
+    if (p.id) unbondingPoolKeys.add(p.id.trim().toLowerCase());
+    if (p.poolAddress) unbondingPoolKeys.add(p.poolAddress.trim().toLowerCase());
+  }
+  const activeUnbondingDelegations = (state.unbondingLocks ?? [])
+    .filter((lk) => {
+      if (lk.status !== 'UNBONDING_LOCK') return false;
+      if (lk.kind !== 'pool_decommission') return true;
+      const lkPoolId = (lk.poolId || '').trim().toLowerCase();
+      return !lkPoolId || !unbondingPoolKeys.has(lkPoolId);
+    })
+    .slice()
+    .sort((a, b) => {
+      const aPending = a.pendingMempool === true ? 1 : 0;
+      const bPending = b.pendingMempool === true ? 1 : 0;
+      if (aPending !== bPending) return aPending - bPending;
+      return a.blocksRemaining - b.blocksRemaining;
+    });
+  const hasActiveUnbonding = unbondingPools.length > 0 || activeUnbondingDelegations.length > 0;
+  const hasImminentUnbonding =
+    unbondingPools.some((p) => p.unbondingBlocksRemaining > 0 && p.unbondingBlocksRemaining <= 30) ||
+    activeUnbondingDelegations.some(
+      (lk) => !lk.pendingMempool && lk.blocksRemaining > 0 && lk.blocksRemaining <= 30
+    );
+  const activeChainHeight =
+    state.benchmark.liveChainHeight ??
+    state.configSync.indexer.liveChainHeight ??
+    state.sharedNodeDaemon.chainHeight;
+  // Anchor multi-day unbonding countdowns to Mintlayer's protocol target (120s/block) so
+  // short-term PoS block-time streaks never skew 7,200-block maturity ETAs by days.
+  const observedBlockTimeSec =
+    state.dashboardTelemetry.networkPulse.targetBlockTimeSeconds ?? 120;
+  const unbondingAnchorKey = `${unbondingPools
+    .map((p) => `${p.id}=${p.unbondingBlocksRemaining}`)
+    .join(',')}:${activeUnbondingDelegations
+    .map((l) => `${l.id}=${l.blocksRemaining}:${l.pendingMempool ? 1 : 0}`)
+    .join(',')}`;
+  const [unbondingAnchorMs, setUnbondingAnchorMs] = useState<number>(() => Date.now());
+  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
+  const [showAllOverviewUnbonding, setShowAllOverviewUnbonding] = useState(false);
+  const [expandedPoolUnbondingIds, setExpandedPoolUnbondingIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const now = Date.now();
+    setUnbondingAnchorMs(now);
+    setCountdownNowMs(now);
+  }, [unbondingAnchorKey]);
+
+  useEffect(() => {
+    if (!hasActiveUnbonding) return;
+    const intervalMs = hasImminentUnbonding ? 1_000 : 15_000;
+    const timer = window.setInterval(() => {
+      setCountdownNowMs(Date.now());
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [hasActiveUnbonding, hasImminentUnbonding]);
+
+  const elapsedSinceAnchorSec = Math.max(0, (countdownNowMs - unbondingAnchorMs) / 1000);
+  const dm = state.daemonManager;
+  const [coreActionBusy, setCoreActionBusy] = useState(false);
+
+  // Lifecycle & pool action states
+  const [confirmDecommissionId, setConfirmDecommissionId] = useState<string | null>(null);
+  const [confirmLivePoolAction, setConfirmLivePoolAction] = useState<{
+    pool: StakingPool;
+    action: 'pause_maintenance' | 'resume_staking' | 'harvest_now';
+  } | null>(null);
+  const [confirmSweepModalOpen, setConfirmSweepModalOpen] = useState(false);
+  const [confirmAutoFillModalOpen, setConfirmAutoFillModalOpen] = useState(false);
+  const [confirmLaunchReadyOpen, setConfirmLaunchReadyOpen] = useState(false);
+  const [launchReadyError, setLaunchReadyError] = useState<string | null>(null);
+  const [deployPoolModalOpen, setDeployPoolModalOpen] = useState(false);
+  const [deployPoolError, setDeployPoolError] = useState<string | null>(null);
+  const [deployingPool, setDeployingPool] = useState(false);
+  const [topUpTargetPoolId, setTopUpTargetPoolId] = useState<string | null>(null);
+  const [topUpBusy, setTopUpBusy] = useState(false);
+  const [topUpError, setTopUpError] = useState<string | null>(null);
+  const [topUpNoticeBanner, setTopUpNoticeBanner] = useState<string | null>(null);
+  const [unstakeTargetPoolId, setUnstakeTargetPoolId] = useState<string | null>(null);
+  const [unstakeBusy, setUnstakeBusy] = useState(false);
+  const [unstakeError, setUnstakeError] = useState<string | null>(null);
+  const [unstakeNoticeBanner, setUnstakeNoticeBanner] = useState<string | null>(null);
+  const [strategyBusy, setStrategyBusy] = useState(false);
+  const [launchingPool, setLaunchingPool] = useState(false);
+  const [busyPoolIds, setBusyPoolIds] = useState<Record<string, boolean>>({});
+  const [feedOpen, setFeedOpen] = useState(true);
+  const [expandedLogIds, setExpandedLogIds] = useState<Record<string, boolean>>({});
+
+  // Advanced Reward Strategy drafts & validation / saved feedback
+  const focusedFieldRef = useRef<string | null>(null);
+  const capDraggingRef = useRef<boolean>(false);
+  const calcDirtyRef = useRef<boolean>(false);
+  const calcSimDirtyRef = useRef<boolean>(false);
+  const oversatDirtyRef = useRef<boolean>(false);
+  const savedTimersRef = useRef<Partial<Record<StrategyFieldKey, number>>>({});
+  const lastSubmittedStrategyRef = useRef<Partial<Record<StrategyFieldKey, number>>>({});
+  const calcBannerTimerRef = useRef<number | null>(null);
+  const [capDraft, setCapDraft] = useState<number>(rs.maxPoolCap);
+  const [launchTotalMlText, setLaunchTotalMlText] = useState<string>(String(rs.customLaunchThresholdMl));
+  const [harvestMlText, setHarvestMlText] = useState<string>(String(rs.harvestThresholdMl));
+  const [basePriceText, setBasePriceText] = useState<string>(String(rs.baseMlUsdPrice));
+  const [autoFillSatPctText, setAutoFillSatPctText] = useState<string>(
+    String(rs.autoFillTargetSaturationPct)
+  );
+  const [autoFillMinBatchText, setAutoFillMinBatchText] = useState<string>(
+    String(rs.autoFillMinBatchMl)
+  );
+  const [strategyFieldErrors, setStrategyFieldErrors] = useState<
+    Partial<Record<StrategyFieldKey, { message: string; suggestedValue?: number }>>
+  >({});
+  const [strategyFieldSaved, setStrategyFieldSaved] = useState<
+    Partial<Record<StrategyFieldKey, boolean>>
+  >({});
+  const [strategyLiveAnnouncement, setStrategyLiveAnnouncement] = useState<string>('');
+  const [refreshingPrice, setRefreshingPrice] = useState(false);
+
+  // Advanced Yield & Fee Calculator drafts (migrated from ProfitOptimizer)
+  const [calcSyncNonce, setCalcSyncNonce] = useState(0);
+  const [oversatSyncNonce, setOversatSyncNonce] = useState(0);
+  const [calcPoolCount, setCalcPoolCount] = useState(Math.max(1, cfg.targetPoolCount));
+  const [calcPledgeText, setCalcPledgeText] = useState(String(cfg.defaultPledgeMl));
+  const [calcSelfDelgText, setCalcSelfDelgText] = useState(String(cfg.defaultSelfDelegationMl));
+  const [calcCostText, setCalcCostText] = useState(String(cfg.defaultCostPerBlockMl));
+  const [calcMarginText, setCalcMarginText] = useState(String(cfg.defaultMarginRatioPct));
+  const [calcExternalMl, setCalcExternalMl] = useState(390_000);
+  const [calcRefPrice, setCalcRefPrice] = useState(cfg.referenceMlUsdPrice);
+  const [calcTargetMonthlyMl, setCalcTargetMonthlyMl] = useState(cfg.targetMonthlyProfitMl);
+  const [calcSaving, setCalcSaving] = useState(false);
+  const [calcClampNotice, setCalcClampNotice] = useState<string | null>(null);
+  const [probingIndexer, setProbingIndexer] = useState(false);
+  const [calcBanner, setCalcBanner] = useState<string | null>(null);
+
+  const calcPledgeMl = normalizeCalcPledgeInput(calcPledgeText, cfg.defaultPledgeMl).value;
+  const calcSelfDelgMl = normalizeCalcSelfDelegationInput(calcSelfDelgText).value;
+  const calcCostPerBlockMl = normalizeCalcCostInput(calcCostText).value;
+  const calcMarginRatioPct = normalizeCalcMarginInput(calcMarginText).value;
+
+  // Advanced Oversaturation Rules drafts (migrated from OversaturationRules)
+  const cfgHoldType = cfg.defaultHoldPolicy.type;
+  const cfgHoldDays = cfg.defaultHoldPolicy.type === 'days' ? cfg.defaultHoldPolicy.days : 7;
+  const [globalThreshold, setGlobalThreshold] = useState(cfg.defaultOversaturationThresholdPct);
+  const [globalHoldMode, setGlobalHoldMode] = useState<'days' | 'indefinite'>(cfgHoldType);
+  const [globalHoldDays, setGlobalHoldDays] = useState(cfgHoldDays);
+  const [applyingOversatAll, setApplyingOversatAll] = useState(false);
+  const [oversatBanner, setOversatBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    const timers = savedTimersRef.current;
+    return () => {
+      for (const id of Object.values(timers)) {
+        if (typeof id === 'number') window.clearTimeout(id);
+      }
+      if (calcBannerTimerRef.current !== null) {
+        window.clearTimeout(calcBannerTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showCalcBannerTimed = (text: string) => {
+    setCalcBanner(text);
+    if (calcBannerTimerRef.current !== null) {
+      window.clearTimeout(calcBannerTimerRef.current);
+    }
+    calcBannerTimerRef.current = window.setTimeout(() => {
+      setCalcBanner(null);
+      calcBannerTimerRef.current = null;
+    }, 4500);
+  };
+
+  const clearStrategyFieldError = (field: StrategyFieldKey) => {
+    setStrategyFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  const setStrategyFieldError = (
+    field: StrategyFieldKey,
+    message: string,
+    suggestedValue?: number
+  ) => {
+    setStrategyFieldSaved((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    setStrategyFieldErrors((prev) => ({ ...prev, [field]: { message, suggestedValue } }));
+    setStrategyLiveAnnouncement(message);
+  };
+
+  const markStrategyFieldSaved = (field: StrategyFieldKey, announcement: string) => {
+    clearStrategyFieldError(field);
+    setStrategyFieldSaved((prev) => ({ ...prev, [field]: true }));
+    setStrategyLiveAnnouncement(announcement);
+    const prevTimer = savedTimersRef.current[field];
+    if (typeof prevTimer === 'number') {
+      window.clearTimeout(prevTimer);
+    }
+    savedTimersRef.current[field] = window.setTimeout(() => {
+      setStrategyFieldSaved((prev) => {
+        if (!prev[field]) return prev;
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+      delete savedTimersRef.current[field];
+    }, 3000);
+  };
+
+  useEffect(() => {
+    if (!capDraggingRef.current) {
+      setCapDraft(rs.maxPoolCap);
+      delete lastSubmittedStrategyRef.current.maxPoolCap;
+    }
+  }, [rs.maxPoolCap]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'launchTotalMl') {
+      setLaunchTotalMlText(String(rs.customLaunchThresholdMl));
+      clearStrategyFieldError('launchTotalMl');
+      delete lastSubmittedStrategyRef.current.launchTotalMl;
+    }
+  }, [rs.customLaunchThresholdMl]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'harvestMl') {
+      setHarvestMlText(String(rs.harvestThresholdMl));
+      clearStrategyFieldError('harvestMl');
+      delete lastSubmittedStrategyRef.current.harvestMl;
+    }
+  }, [rs.harvestThresholdMl]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'basePrice') {
+      setBasePriceText(String(rs.baseMlUsdPrice));
+      clearStrategyFieldError('basePrice');
+      delete lastSubmittedStrategyRef.current.basePrice;
+    }
+  }, [rs.baseMlUsdPrice]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'autoFillSatPct') {
+      setAutoFillSatPctText(String(rs.autoFillTargetSaturationPct));
+      clearStrategyFieldError('autoFillSatPct');
+      delete lastSubmittedStrategyRef.current.autoFillSatPct;
+    }
+  }, [rs.autoFillTargetSaturationPct]);
+
+  useEffect(() => {
+    if (focusedFieldRef.current !== 'autoFillMinBatch') {
+      setAutoFillMinBatchText(String(rs.autoFillMinBatchMl));
+      clearStrategyFieldError('autoFillMinBatch');
+      delete lastSubmittedStrategyRef.current.autoFillMinBatch;
+    }
+  }, [rs.autoFillMinBatchMl]);
+
+  // H18: Depend strictly on primitive config values and respect dirty edits so 2s state polling
+  // never wipes unsaved Yield Calculator or Oversaturation Hold rule drafts.
+  useEffect(() => {
+    if (!calcSimDirtyRef.current) {
+      setCalcPoolCount(Math.max(1, cfg.targetPoolCount));
+    }
+  }, [cfg.targetPoolCount]);
+
+  useEffect(() => {
+    if (calcDirtyRef.current) return;
+    setCalcPledgeText(String(cfg.defaultPledgeMl));
+    setCalcSelfDelgText(String(cfg.defaultSelfDelegationMl));
+    setCalcCostText(String(cfg.defaultCostPerBlockMl));
+    setCalcMarginText(String(cfg.defaultMarginRatioPct));
+    setCalcRefPrice(cfg.referenceMlUsdPrice);
+    setCalcTargetMonthlyMl(cfg.targetMonthlyProfitMl);
+  }, [
+    cfg.defaultPledgeMl,
+    cfg.defaultSelfDelegationMl,
+    cfg.defaultCostPerBlockMl,
+    cfg.defaultMarginRatioPct,
+    cfg.referenceMlUsdPrice,
+    cfg.targetMonthlyProfitMl,
+    calcSyncNonce,
+  ]);
+
+  useEffect(() => {
+    if (oversatDirtyRef.current) return;
+    setGlobalThreshold(cfg.defaultOversaturationThresholdPct);
+    setGlobalHoldMode(cfgHoldType);
+    if (cfgHoldType === 'days') {
+      setGlobalHoldDays(cfgHoldDays);
+    }
+  }, [cfg.defaultOversaturationThresholdPct, cfgHoldType, cfgHoldDays, oversatSyncNonce]);
+
+  const hasMainAddr = state.vault.mainWalletDepositAddress.trim().length > 0;
+  const shortMainAddr = hasMainAddr
+    ? formatAddressPreviewEnds(state.vault.mainWalletDepositAddress)
+    : 'Not configured yet';
+
+  const runStrategyModeSwitch = async (mode: RewardStrategyMode) => {
+    if (strategyBusy || rs.mode === mode) return;
+    if (mode === 'sweep_to_wallet') {
+      setConfirmSweepModalOpen(true);
+      return;
+    }
+    if (mode === 'auto_fill_pools') {
+      setConfirmAutoFillModalOpen(true);
+      return;
+    }
+    setStrategyBusy(true);
+    try {
+      await onUpdateRewardStrategy({ mode });
+    } finally {
+      setStrategyBusy(false);
+    }
+  };
+
+  const confirmMainnetSweepMode = async () => {
+    if (strategyBusy) return;
+    setStrategyBusy(true);
+    try {
+      await onUpdateRewardStrategy({ mode: 'sweep_to_wallet' });
+      setConfirmSweepModalOpen(false);
+    } finally {
+      setStrategyBusy(false);
+    }
+  };
+
+  const confirmMainnetAutoFillMode = async () => {
+    if (strategyBusy) return;
+    setStrategyBusy(true);
+    try {
+      await onUpdateRewardStrategy({ mode: 'auto_fill_pools' });
+      setConfirmAutoFillModalOpen(false);
+    } finally {
+      setStrategyBusy(false);
+    }
+  };
+
+  const runStrategySettingUpdate = async (
+    partial: Parameters<CommandCenterProps['onUpdateRewardStrategy']>[0]
+  ) => {
+    if (strategyBusy) return;
+    setStrategyBusy(true);
+    try {
+      await onUpdateRewardStrategy(partial);
+    } finally {
+      setStrategyBusy(false);
+    }
+  };
+
+  const parseActionOutcome = (
+    res: boolean | { ok: boolean; error?: string } | void,
+    fallbackError: string
+  ): { ok: boolean; error?: string } => {
+    if (res === false) return { ok: false, error: fallbackError };
+    if (res && typeof res === 'object' && res.ok === false) {
+      return { ok: false, error: res.error || fallbackError };
+    }
+    return { ok: true };
+  };
+
+  const runLaunchReady = async () => {
+    if (launchingPool) return;
+    setLaunchingPool(true);
+    setLaunchReadyError(null);
+    try {
+      const outcome = parseActionOutcome(
+        await onLaunchReadyPool(),
+        'Mainnet pool launch failed. Check wallet lock status, spendable balance, and node health.'
+      );
+      if (outcome.ok) {
+        setConfirmLaunchReadyOpen(false);
+        setLaunchReadyError(null);
+      } else {
+        setLaunchReadyError(outcome.error || 'Mainnet pool launch failed.');
+      }
+    } finally {
+      setLaunchingPool(false);
+    }
+  };
+
+  const handleLaunchReadyClick = () => {
+    if (launchingPool) return;
+    setLaunchReadyError(null);
+    setConfirmLaunchReadyOpen(true);
+  };
+
+  const handleConfirmDeployMainnetPool = async () => {
+    if (deployingPool) return;
+    setDeployingPool(true);
+    setDeployPoolError(null);
+    try {
+      const outcome = parseActionOutcome(
+        await onCreateMainnetPoolConfirmed({
+          count: 1,
+          pledgeMl: cfg.defaultPledgeMl,
+          selfDelegationMl: cfg.defaultSelfDelegationMl,
+          costPerBlockMl: cfg.defaultCostPerBlockMl,
+          marginRatioPct: cfg.defaultMarginRatioPct,
+        }),
+        'Mainnet pool deployment failed. Check wallet lock status, spendable balance, and node health.'
+      );
+      if (outcome.ok) {
+        setDeployPoolModalOpen(false);
+        setDeployPoolError(null);
+      } else {
+        setDeployPoolError(outcome.error || 'Mainnet pool deployment failed.');
+      }
+    } finally {
+      setDeployingPool(false);
+    }
+  };
+
+  const runPoolActionLocked = async (
+    poolId: string,
+    action: Parameters<CommandCenterProps['onPoolAction']>[1]
+  ) => {
+    if (busyPoolIds[poolId]) return;
+    setBusyPoolIds((prev) => ({ ...prev, [poolId]: true }));
+    try {
+      await onPoolAction(poolId, action);
+    } finally {
+      setBusyPoolIds((prev) => ({ ...prev, [poolId]: false }));
+    }
+  };
+
+  const requestPoolAction = (
+    pool: StakingPool,
+    action: 'pause_maintenance' | 'resume_staking' | 'harvest_now'
+  ) => {
+    if (busyPoolIds[pool.id]) return;
+    setConfirmLivePoolAction({ pool, action });
+  };
+
+  const handleConfirmTopUpSelfDelegation = async (amountMl: number) => {
+    if (!topUpTargetPoolId || topUpBusy) return;
+    const targetPool = state.pools.find((p) => p.id === topUpTargetPoolId) ?? null;
+    if (!targetPool) {
+      setTopUpTargetPoolId(null);
+      return;
+    }
+    setTopUpBusy(true);
+    setTopUpError(null);
+    try {
+      let outcome: { ok: boolean; error?: string; deferred?: boolean; message?: string | null };
+      if (onTopUpPoolSelfDelegation) {
+        const res = await onTopUpPoolSelfDelegation(targetPool.id, amountMl);
+        if (res && typeof res === 'object') {
+          outcome = res;
+        } else if (res === false) {
+          outcome = { ok: false, error: 'Self-delegation top-up failed.' };
+        } else {
+          outcome = { ok: true };
+        }
+      } else {
+        const nextTotal = Number((targetPool.selfDelegation.stakedMl + amountMl).toFixed(6));
+        const ok = await onUpdatePoolPolicy(targetPool.id, { selfDelegationMl: nextTotal });
+        outcome = ok === false ? { ok: false, error: 'Self-delegation top-up failed.' } : { ok: true };
+      }
+      if (outcome.ok) {
+        setTopUpTargetPoolId(null);
+        setTopUpError(null);
+        if (outcome.deferred && outcome.message) {
+          setTopUpNoticeBanner(outcome.message);
+        } else {
+          setTopUpNoticeBanner(
+            `Staked +${amountMl.toLocaleString()} ML self-delegation into ${targetPool.label} via wallet-rpc-daemon.`
+          );
+        }
+      } else {
+        setTopUpError(outcome.error || 'Self-delegation top-up failed.');
+      }
+    } finally {
+      setTopUpBusy(false);
+    }
+  };
+
+  const handleConfirmUnstakeSelfDelegation = async (opts: {
+    mode: UnstakeSelfDelegationMode;
+    amountMl?: number;
+    destination: UnstakeSelfDelegationDestination;
+  }) => {
+    if (!unstakeTargetPoolId || unstakeBusy) return;
+    const targetPool = state.pools.find((p) => p.id === unstakeTargetPoolId) ?? null;
+    if (!targetPool) {
+      setUnstakeTargetPoolId(null);
+      return;
+    }
+    setUnstakeBusy(true);
+    setUnstakeError(null);
+    try {
+      let outcome: {
+        ok: boolean;
+        error?: string;
+        unstakedMl?: number;
+        rpcMethod?: 'delegation_withdraw' | 'staking_sweep_delegation' | null;
+      };
+      if (onUnstakePoolSelfDelegation) {
+        const res = await onUnstakePoolSelfDelegation(targetPool.id, opts);
+        if (res && typeof res === 'object') {
+          outcome = res;
+        } else if (res === false) {
+          outcome = { ok: false, error: 'Self-delegation unstake failed.' };
+        } else {
+          outcome = { ok: true };
+        }
+      } else {
+        outcome = { ok: false, error: 'Unstake handler is not wired.' };
+      }
+      if (outcome.ok) {
+        const amtLabel = (
+          outcome.unstakedMl ??
+          (opts.mode === 'partial' ? (opts.amountMl ?? 0) : getPoolSelfDelegationTotalMl(targetPool))
+        ).toLocaleString(undefined, { maximumFractionDigits: 4 });
+        const destLabel = opts.destination === 'staging_wallet' ? 'PC Staging Wallet' : 'Main Wallet';
+        setUnstakeTargetPoolId(null);
+        setUnstakeError(null);
+        setUnstakeNoticeBanner(
+          opts.mode === 'full'
+            ? `Swept ${amtLabel} ML self-delegation from ${targetPool.label} -> ${destLabel} via staking_sweep_delegation (7,200-block maturity lock started).`
+            : `Unstaked ${amtLabel} ML self-delegation from ${targetPool.label} -> ${destLabel} via delegation_withdraw (7,200-block maturity lock started; pool remains active).`
+        );
+      } else {
+        setUnstakeError(outcome.error || 'Self-delegation unstake failed.');
+      }
+    } finally {
+      setUnstakeBusy(false);
+    }
+  };
+
+  // Yield & Fee Calculator math
+  const maxPoolSlider = Math.min(
+    MAX_GLOBAL_FLEET_POOLS,
+    Math.max(1, state.resourceGuard.hardwareLimit.maxSafePools)
+  );
+  const effectiveCalcPools = Math.max(1, Math.min(calcPoolCount, maxPoolSlider));
+  const totalStakePerPool = calcPledgeMl + calcSelfDelgMl + calcExternalMl;
+  const effectiveBalancePerPool = Math.min(totalStakePerPool, EFFECTIVE_CAP_ML);
+  const saturationPct = (totalStakePerPool / EFFECTIVE_CAP_ML) * 100;
+  const dilutionPct =
+    totalStakePerPool > EFFECTIVE_CAP_ML
+      ? (1 - EFFECTIVE_CAP_ML / totalStakePerPool) * 100
+      : 0;
+  const rawNetStake = state.benchmark?.liveNetworkStakeMl;
+  const networkTotalStakeMl =
+    typeof rawNetStake === 'number' && Number.isFinite(rawNetStake) && rawNetStake > 0
+      ? rawNetStake
+      : FALLBACK_NETWORK_STAKE_ML;
+  const expectedBlocksPerMonthPerPool =
+    BLOCKS_PER_MONTH * (effectiveBalancePerPool / networkTotalStakeMl);
+  const currentBlockRewardMl = getAverageBlockRewardOverSpan(
+    state.benchmark?.liveChainHeight ??
+      state.configSync.indexer.liveChainHeight ??
+      state.sharedNodeDaemon.chainHeight,
+    BLOCKS_PER_MONTH
+  );
+  const grossMonthlyMlPerPool = expectedBlocksPerMonthPerPool * currentBlockRewardMl;
+  const operatorCostFeeMl = Math.min(
+    grossMonthlyMlPerPool,
+    expectedBlocksPerMonthPerPool * calcCostPerBlockMl
+  );
+  const afterCostMl = Math.max(0, grossMonthlyMlPerPool - operatorCostFeeMl);
+  const operatorMarginFeeMl = afterCostMl * (calcMarginRatioPct / 100);
+  const delegatorPoolShareMl = afterCostMl - operatorMarginFeeMl;
+  const pledgeShareMl =
+    totalStakePerPool > 0 ? delegatorPoolShareMl * (calcPledgeMl / totalStakePerPool) : 0;
+  const selfDelgShareMl =
+    totalStakePerPool > 0 && calcSelfDelgMl >= 1
+      ? delegatorPoolShareMl * (calcSelfDelgMl / totalStakePerPool)
+      : 0;
+  const monthlyCompoundedPerPool = operatorCostFeeMl + operatorMarginFeeMl + pledgeShareMl;
+  const monthlyHarvestablePerPool = selfDelgShareMl;
+  const monthlyTotalPerPool = monthlyCompoundedPerPool + monthlyHarvestablePerPool;
+  const fleetMonthlyMl = monthlyTotalPerPool * effectiveCalcPools;
+  const fleetMonthlyUsd = fleetMonthlyMl * calcRefPrice;
+  const userCapitalPerPool = calcPledgeMl + calcSelfDelgMl;
+  const fleetCapitalMl = userCapitalPerPool * effectiveCalcPools;
+  const modeledAnnualRoiPct =
+    fleetCapitalMl > 0 ? ((fleetMonthlyMl * 12) / fleetCapitalMl) * 100 : 0;
+  const poolsNeededForTarget =
+    monthlyTotalPerPool > 0 ? Math.ceil(calcTargetMonthlyMl / monthlyTotalPerPool) : 1;
+
+  // Efficiency Curve SVG coordinates
+  const chartW = 540;
+  const chartH = 165;
+  const padL = 42;
+  const padR = 16;
+  const padT = 16;
+  const padB = 26;
+  const maxStakePlot = 900_000;
+  const xOf = (stake: number) =>
+    padL + (Math.min(stake, maxStakePlot) / maxStakePlot) * (chartW - padL - padR);
+  const yEffOf = (effRatio: number) =>
+    padT + (1 - Math.min(1, Math.max(0, effRatio))) * (chartH - padT - padB);
+  const efficiencyPath = Array.from({ length: 37 }, (_, i) => i * 25_000)
+    .map((s, i) => {
+      const eff = s <= EFFECTIVE_CAP_ML ? 1 : EFFECTIVE_CAP_ML / s;
+      return `${i === 0 ? 'M' : 'L'} ${xOf(s).toFixed(1)} ${yEffOf(eff).toFixed(1)}`;
+    })
+    .join(' ');
+  const currentX = xOf(totalStakePerPool);
+  const currentY = yEffOf(
+    totalStakePerPool <= EFFECTIVE_CAP_ML ? 1 : EFFECTIVE_CAP_ML / totalStakePerPool
+  );
+
+  const launchBreakdown = buildLaunchReadyBreakdown(state);
+  const manualBreakdown = buildManualDeployBreakdown(state);
+  const launchVsManual = compareLaunchVsManualDeploy(state);
+  const minLaunchFloorMl = getMinLaunchFloorMl(state);
+  const hundredPctMarginNote = getHundredPercentMarginHarvestNote(state, calcMarginRatioPct);
+  const calcDefaultsDifferFromSaved =
+    Math.abs(calcPledgeMl - cfg.defaultPledgeMl) > 1e-6 ||
+    Math.abs(calcSelfDelgMl - cfg.defaultSelfDelegationMl) > 1e-6 ||
+    Math.abs(calcCostPerBlockMl - cfg.defaultCostPerBlockMl) > 1e-6 ||
+    Math.abs(calcMarginRatioPct - cfg.defaultMarginRatioPct) > 1e-6;
+
+  const commitMaxPoolCap = async (nextCap: number) => {
+    if (nextCap === rs.maxPoolCap || lastSubmittedStrategyRef.current.maxPoolCap === nextCap) return;
+    lastSubmittedStrategyRef.current.maxPoolCap = nextCap;
+    const ok = await onUpdateRewardStrategy({ maxPoolCap: nextCap });
+    if (ok === false) {
+      delete lastSubmittedStrategyRef.current.maxPoolCap;
+      setCapDraft(rs.maxPoolCap);
+      setStrategyFieldError(
+        'maxPoolCap',
+        `Not saved — could not update Max Pool Cap. Kept ${rs.maxPoolCap} pools.`
+      );
+    } else {
+      markStrategyFieldSaved('maxPoolCap', `Max Pool Cap saved: ${nextCap} pools.`);
+    }
+  };
+
+  const commitLaunchThresholdValue = async (rawValue: string) => {
+    const result = validateLaunchThresholdInput(
+      rawValue,
+      minLaunchFloorMl,
+      rs.customLaunchThresholdMl
+    );
+    if (!result.ok) {
+      setStrategyFieldError('launchTotalMl', result.message, result.suggestedValue);
+      return;
+    }
+    setLaunchTotalMlText(String(result.value));
+    if (
+      Math.abs(result.value - rs.customLaunchThresholdMl) < 1e-6 ||
+      lastSubmittedStrategyRef.current.launchTotalMl === result.value
+    ) {
+      clearStrategyFieldError('launchTotalMl');
+      return;
+    }
+    lastSubmittedStrategyRef.current.launchTotalMl = result.value;
+    const ok = await onUpdateRewardStrategy({ customLaunchThresholdMl: result.value });
+    if (ok === false) {
+      delete lastSubmittedStrategyRef.current.launchTotalMl;
+      setStrategyFieldError(
+        'launchTotalMl',
+        `Not saved — backend rejected ${result.value.toLocaleString()} ML. Kept saved value: ${rs.customLaunchThresholdMl.toLocaleString()} ML.`
+      );
+    } else {
+      markStrategyFieldSaved(
+        'launchTotalMl',
+        `New Pool Launch Threshold saved: ${result.value.toLocaleString()} ML.`
+      );
+    }
+  };
+
+  const commitHarvestThresholdValue = async (rawValue: string) => {
+    const result = validateHarvestThresholdInput(rawValue, rs.harvestThresholdMl);
+    if (!result.ok) {
+      setStrategyFieldError('harvestMl', result.message, result.suggestedValue);
+      return;
+    }
+    setHarvestMlText(String(result.value));
+    if (
+      Math.abs(result.value - rs.harvestThresholdMl) < 1e-6 ||
+      lastSubmittedStrategyRef.current.harvestMl === result.value
+    ) {
+      clearStrategyFieldError('harvestMl');
+      return;
+    }
+    lastSubmittedStrategyRef.current.harvestMl = result.value;
+    const ok = await onUpdateRewardStrategy({ harvestThresholdMl: result.value });
+    if (ok === false) {
+      delete lastSubmittedStrategyRef.current.harvestMl;
+      setStrategyFieldError(
+        'harvestMl',
+        `Not saved — backend rejected ${result.value.toLocaleString()} ML. Kept saved value: ${rs.harvestThresholdMl.toLocaleString()} ML.`
+      );
+    } else {
+      markStrategyFieldSaved(
+        'harvestMl',
+        `Min Harvest Threshold saved: ${result.value.toLocaleString()} ML.`
+      );
+    }
+  };
+
+  const commitBaseMlPriceValue = async (rawValue: string) => {
+    const result = validateBaseMlPriceInput(rawValue, rs.baseMlUsdPrice);
+    if (!result.ok) {
+      setStrategyFieldError('basePrice', result.message, result.suggestedValue);
+      return;
+    }
+    setBasePriceText(String(result.value));
+    if (
+      Math.abs(result.value - rs.baseMlUsdPrice) < 1e-6 ||
+      lastSubmittedStrategyRef.current.basePrice === result.value
+    ) {
+      clearStrategyFieldError('basePrice');
+      return;
+    }
+    lastSubmittedStrategyRef.current.basePrice = result.value;
+    const ok = await onUpdateRewardStrategy({ baseMlUsdPrice: result.value });
+    if (ok === false) {
+      delete lastSubmittedStrategyRef.current.basePrice;
+      setStrategyFieldError(
+        'basePrice',
+        `Not saved — backend rejected $${result.value}. Kept saved value: $${rs.baseMlUsdPrice.toFixed(4)}.`
+      );
+    } else {
+      markStrategyFieldSaved('basePrice', `Base ML Price saved: $${result.value.toFixed(4)} USD.`);
+    }
+  };
+
+  const commitAutoFillTargetSatPct = async (rawValue: string) => {
+    const result = validateAutoFillTargetSaturationInput(rawValue, rs.autoFillTargetSaturationPct);
+    if (!result.ok) {
+      setStrategyFieldError('autoFillSatPct', result.message, result.suggestedValue);
+      return;
+    }
+    setAutoFillSatPctText(String(result.value));
+    if (
+      Math.abs(result.value - rs.autoFillTargetSaturationPct) < 1e-6 ||
+      lastSubmittedStrategyRef.current.autoFillSatPct === result.value
+    ) {
+      clearStrategyFieldError('autoFillSatPct');
+      return;
+    }
+    lastSubmittedStrategyRef.current.autoFillSatPct = result.value;
+    const ok = await onUpdateRewardStrategy({ autoFillTargetSaturationPct: result.value });
+    if (ok === false) {
+      delete lastSubmittedStrategyRef.current.autoFillSatPct;
+      setStrategyFieldError(
+        'autoFillSatPct',
+        `Not saved — backend rejected ${result.value}%. Kept saved value: ${rs.autoFillTargetSaturationPct}%.`
+      );
+    } else {
+      markStrategyFieldSaved(
+        'autoFillSatPct',
+        `Auto-Fill Target Saturation saved: ${result.value}% (~${computeAutoFillCapMlClient(result.value).toLocaleString()} ML).`
+      );
+    }
+  };
+
+  const commitAutoFillMinBatchMl = async (rawValue: string) => {
+    const result = validateAutoFillMinBatchInput(rawValue, rs.autoFillMinBatchMl);
+    if (!result.ok) {
+      setStrategyFieldError('autoFillMinBatch', result.message, result.suggestedValue);
+      return;
+    }
+    setAutoFillMinBatchText(String(result.value));
+    if (
+      Math.abs(result.value - rs.autoFillMinBatchMl) < 1e-6 ||
+      lastSubmittedStrategyRef.current.autoFillMinBatch === result.value
+    ) {
+      clearStrategyFieldError('autoFillMinBatch');
+      return;
+    }
+    lastSubmittedStrategyRef.current.autoFillMinBatch = result.value;
+    const ok = await onUpdateRewardStrategy({ autoFillMinBatchMl: result.value });
+    if (ok === false) {
+      delete lastSubmittedStrategyRef.current.autoFillMinBatch;
+      setStrategyFieldError(
+        'autoFillMinBatch',
+        `Not saved — backend rejected ${result.value.toLocaleString()} ML. Kept saved value: ${rs.autoFillMinBatchMl.toLocaleString()} ML.`
+      );
+    } else {
+      markStrategyFieldSaved(
+        'autoFillMinBatch',
+        `Auto-Fill Min Batch saved: ${result.value.toLocaleString()} ML.`
+      );
+    }
+  };
+
+  const handleApplyPreset = async (kind: 'optimal' | 'fair_market') => {
+    if (calcSaving) return;
+    setCalcSaving(true);
+    setCalcClampNotice(null);
+    try {
+      const ok =
+        kind === 'optimal' ? await onApplyOptimalPreset() : await onApplyFairMarketPreset();
+      if (ok !== false) {
+        calcDirtyRef.current = false;
+        oversatDirtyRef.current = false;
+        setCalcSyncNonce((n) => n + 1);
+        setOversatSyncNonce((n) => n + 1);
+        showCalcBannerTimed(
+          kind === 'optimal'
+            ? 'Optimal Preset defaults saved for newly created pools (existing on-chain pools keep their cost/margin; no pools were deployed).'
+            : 'Fair Market Preset defaults saved for newly created pools (existing on-chain pools keep their cost/margin; no pools were deployed).'
+        );
+      }
+    } finally {
+      setCalcSaving(false);
+    }
+  };
+
+  const handleSaveCalcConfig = async () => {
+    if (calcSaving) return;
+    setCalcSaving(true);
+    setCalcClampNotice(null);
+    try {
+      const pledgeNorm = normalizeCalcPledgeInput(calcPledgeText, cfg.defaultPledgeMl);
+      const selfNorm = normalizeCalcSelfDelegationInput(calcSelfDelgText);
+      const costNorm = normalizeCalcCostInput(calcCostText);
+      const marginNorm = normalizeCalcMarginInput(calcMarginText);
+      setCalcPledgeText(String(pledgeNorm.value));
+      setCalcSelfDelgText(String(selfNorm.value));
+      setCalcCostText(String(costNorm.value));
+      setCalcMarginText(String(marginNorm.value));
+      const payload: Partial<OrchestratorState['globalConfig']> = {
+        defaultPledgeMl: pledgeNorm.value,
+        defaultSelfDelegationMl: selfNorm.value,
+        defaultCostPerBlockMl: costNorm.value,
+        defaultMarginRatioPct: marginNorm.value,
+        // M11: Only send referenceMlUsdPrice when the user actually changed it so saving
+        // calculator defaults does not spuriously flip priceFeedStatus from live to manual
+        ...(Math.abs(calcRefPrice - cfg.referenceMlUsdPrice) > 1e-8
+          ? { referenceMlUsdPrice: calcRefPrice }
+          : {}),
+        targetMonthlyProfitMl: calcTargetMonthlyMl,
+        targetMonthlyProfitUsd: Number((calcTargetMonthlyMl * calcRefPrice).toFixed(2)),
+      };
+      const ok = await onUpdateGlobalConfig(payload);
+      if (ok !== false) {
+        calcDirtyRef.current = false;
+        setCalcSyncNonce((n) => n + 1);
+        showCalcBannerTimed(
+          'Saved Default Pool Parameters (Pledge & Self-Delegation -> Deploy Mainnet Pool; Cost/Block & Margin -> both Deploy & Launch Ready for new pools only; no pools deployed).'
+        );
+      }
+    } finally {
+      setCalcSaving(false);
+    }
+  };
+
+  const applyGlobalOversatToAll = async () => {
+    if (applyingOversatAll) return;
+    setApplyingOversatAll(true);
+    setOversatBanner(null);
+    try {
+      const policy: HoldDurationOption =
+        globalHoldMode === 'indefinite'
+          ? { type: 'indefinite' }
+          : { type: 'days', days: Math.max(1, Math.min(365, globalHoldDays)) };
+      const globalOk = await onUpdateGlobalConfig({
+        defaultOversaturationThresholdPct: globalThreshold,
+        defaultHoldPolicy: policy,
+      });
+      let failed = globalOk === false ? 1 : 0;
+      for (const pool of state.pools) {
+        if (pool.state !== 'UNBONDING_LOCK' && pool.state !== 'SWEPT_COMPLETE') {
+          const ok = await onUpdatePoolPolicy(pool.id, {
+            oversaturationThresholdPct: globalThreshold,
+            holdPolicy: policy,
+          });
+          if (ok === false) failed += 1;
+        }
+      }
+      if (failed === 0) {
+        oversatDirtyRef.current = false;
+      }
+      setOversatBanner(
+        failed === 0
+          ? { type: 'ok', text: 'Oversaturation threshold and hold timer applied to all active pools.' }
+          : { type: 'err', text: `Completed with ${failed} rejected update(s).` }
+      );
+    } finally {
+      setApplyingOversatAll(false);
+    }
+  };
+
+  const recentLogs = state.auditLogs.slice(0, 10);
+  const rpcTelemetry = state.dashboardTelemetry.rpcIndexer;
+  const harvestQueue = state.dashboardTelemetry.harvestQueue;
+
+  const dmBusyStatus =
+    dm &&
+    (dm.status === 'downloading' ||
+      dm.status === 'verifying' ||
+      dm.status === 'extracting' ||
+      dm.status === 'starting_node' ||
+      dm.status === 'syncing_node' ||
+      dm.status === 'starting_wallet' ||
+      dm.status === 'stopping');
+  const showCoreSetupCard =
+    Boolean(dm) &&
+    (dm.ibdShutdownInProgress ||
+      (dm.status !== 'running' &&
+        !(dm.adoptedExternalNode && dm.adoptedExternalWallet)));
+
+  const runCoreAction = async (fn: () => Promise<void>) => {
+    if (coreActionBusy) return;
+    setCoreActionBusy(true);
+    try {
+      await fn();
+    } finally {
+      setCoreActionBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* 0. 1-Click Mintlayer Core Setup / Lifecycle Card */}
+      {showCoreSetupCard && dm && (
+        <section
+          aria-label="Mintlayer Core Node Setup"
+          className={`rounded-xl border p-5 ${
+            dm.ibdShutdownInProgress || dm.status === 'error'
+              ? 'border-rose-500/45 bg-rose-950/20'
+              : dm.status === 'not_installed'
+                ? 'border-emerald-500/40 bg-emerald-950/20'
+                : 'border-sky-500/40 bg-sky-950/20'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              {dm.ibdShutdownInProgress ? (
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+              ) : dmBusyStatus ? (
+                <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin text-sky-400" />
+              ) : dm.status === 'error' ? (
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+              ) : (
+                <Server className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" />
+              )}
+              <div className="min-w-0 space-y-1">
+                <h2 className="font-display text-base font-semibold text-white">
+                  {dm.ibdShutdownInProgress
+                    ? 'Do NOT Shut Down Windows — Node Still Flushing LMDB Database'
+                    : dm.status === 'not_installed'
+                      ? 'Get Started: Install & Start Mintlayer Core'
+                      : dm.status === 'installed_stopped'
+                        ? `Mintlayer Core ${dm.installedVersion ? `${dm.installedVersion} ` : ''}Installed — Ready to Start`
+                        : dm.status === 'error'
+                          ? 'Mintlayer Core Needs Attention'
+                          : dm.status === 'stopping'
+                            ? 'Safely Flushing Blockchain Database (LMDB)…'
+                            : 'Starting Local Mintlayer Core…'}
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-300">
+                  {dm.status === 'error' && dm.lastError
+                    ? dm.lastError
+                    : dm.headline ||
+                      'Download, SHA-256 verify, and run the official Mintlayer Mainnet node & wallet locally in one click.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {dm.status === 'not_installed' && (
+                <button
+                  type="button"
+                  disabled={coreActionBusy}
+                  onClick={() => void runCoreAction(() => onInstallCore(true))}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>{coreActionBusy ? 'Starting Install…' : 'Install & Start Mintlayer Core'}</span>
+                </button>
+              )}
+
+              {dm.status === 'installed_stopped' && (
+                <button
+                  type="button"
+                  disabled={coreActionBusy}
+                  onClick={() => void runCoreAction(() => onStartCore())}
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <Play className="h-4 w-4" />
+                  <span>{coreActionBusy ? 'Starting…' : 'Start Mintlayer Node'}</span>
+                </button>
+              )}
+
+              {dm.status === 'error' && (
+                <button
+                  type="button"
+                  disabled={coreActionBusy}
+                  onClick={() =>
+                    void runCoreAction(() =>
+                      dm.installed ? onStartCore() : onInstallCore(true)
+                    )
+                  }
+                  className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white whitespace-nowrap hover:bg-rose-500 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  <span>{dm.installed ? 'Retry Start' : 'Retry Install'}</span>
+                </button>
+              )}
+
+              {dm.status === 'syncing_node' && !dm.externalWatchdogDetected && dm.installed && (
+                <button
+                  type="button"
+                  disabled={coreActionBusy}
+                  onClick={() => void runCoreAction(() => onRestartCore())}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50 ${
+                    dm.ibdStallDetected
+                      ? 'bg-amber-600 text-white hover:bg-amber-500'
+                      : 'border border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                  }`}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  <span>Restart Node Safely</span>
+                </button>
+              )}
+
+              {dmBusyStatus && dm.status !== 'stopping' && (
+                <button
+                  type="button"
+                  disabled={coreActionBusy}
+                  onClick={() => void runCoreAction(() => onStopCore())}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800/80 px-3 py-2 text-xs font-medium text-slate-200 whitespace-nowrap hover:bg-slate-700 disabled:opacity-50"
+                >
+                  <Square className="h-3.5 w-3.5" />
+                  <span>Cancel</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onNavigateTab('system')}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#111827] px-3 py-2 text-xs font-medium text-slate-300 whitespace-nowrap hover:bg-slate-800 hover:text-white"
+              >
+                <span>System Controls</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {(dm.status === 'downloading' || dm.status === 'syncing_node') && (() => {
+            const effectiveSyncPct =
+              dm.status === 'syncing_node' &&
+              typeof dm.syncProgressPct === 'number' &&
+              dm.syncProgressPct > 0
+                ? dm.syncProgressPct
+                : state.sharedNodeDaemon.syncProgressPct || 0;
+            const cleanAvailVer = dm.availableVersion
+              ? `v${dm.availableVersion.replace(/^v+/i, '')}`
+              : '';
+            const networkTip = state.benchmark.liveChainHeight;
+            return (
+              <div className="mt-3 space-y-1">
+                <div className="flex items-center justify-between font-mono text-[11px] text-sky-200">
+                  <span>
+                    {dm.status === 'downloading'
+                      ? `Downloading official Mintlayer Core${cleanAvailVer ? ` ${cleanAvailVer}` : ''}…`
+                      : `Syncing Mainnet blockchain (Local Block #${state.sharedNodeDaemon.chainHeight.toLocaleString()}${
+                          networkTip && networkTip > state.sharedNodeDaemon.chainHeight
+                            ? ` / Tip #${networkTip.toLocaleString()}`
+                            : ''
+                        })…`}
+                  </span>
+                  <span>
+                    {(dm.status === 'downloading'
+                      ? dm.downloadProgressPct ?? 0
+                      : effectiveSyncPct
+                    ).toFixed(1)}
+                    %
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      dm.ibdStallDetected ? 'bg-amber-400' : 'bg-sky-500'
+                    }`}
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(
+                          3,
+                          dm.status === 'downloading'
+                            ? dm.downloadProgressPct ?? 3
+                            : effectiveSyncPct
+                        )
+                      )}%`,
+                    }}
+                  />
+                </div>
+                {dm.ibdStallDetected && (
+                  <div className="mt-2 flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-xs text-amber-100">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                    <span>
+                      Sync appears stalled at Block #
+                      {(dm.ibdStalledAtHeight ?? state.sharedNodeDaemon.chainHeight).toLocaleString()}{' '}
+                      ({dm.ibdStalledMinutes}m without new blocks — typical of wedged P2P peers in Core).
+                      Click <strong>Restart Node Safely</strong> to flush LMDB cleanly and reconnect fresh peers without losing synced blocks.
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </section>
+      )}
+
+      {/* 1. Simple Reward Strategy Toggle */}
+      <section className="rounded-xl border border-slate-800 bg-[#111827] p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="font-display text-lg font-semibold text-white">
+              Reward Strategy — Switch Anytime Without Restarting Pools
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Choose whether withdrawable rewards sweep to your Main Wallet, accumulate to launch new pools, or auto-fill your existing pools via <span className="font-mono text-slate-300">delegation_stake</span>.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {rs.lastStrategySwitchAt && (
+              <span className="font-mono text-[11px] text-slate-500">
+                Last switched {new Date(rs.lastStrategySwitchAt).toLocaleTimeString()}
+              </span>
+            )}
+            {onOpenGuide && (
+              <button
+                type="button"
+                onClick={() => onOpenGuide('strategies')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b1120] px-2.5 py-1 text-[11px] font-medium text-sky-300 hover:border-sky-500/50 hover:text-sky-200"
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Operator Guide</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div
+          role="radiogroup"
+          aria-label="Reward Strategy Mode"
+          className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={rs.mode === 'sweep_to_wallet'}
+            disabled={strategyBusy}
+            onClick={() => void runStrategyModeSwitch('sweep_to_wallet')}
+            className={`flex flex-col justify-between rounded-lg border p-4 text-left transition-colors disabled:opacity-60 ${
+              rs.mode === 'sweep_to_wallet'
+                ? 'border-sky-500/70 bg-sky-950/30'
+                : 'border-slate-800 bg-[#0b1120] hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Wallet
+                  className={`h-5 w-5 shrink-0 ${
+                    rs.mode === 'sweep_to_wallet' ? 'text-sky-400' : 'text-slate-500'
+                  }`}
+                />
+                <div className="font-display text-sm font-semibold text-white">
+                  Sweep to Main Wallet{' '}
+                  <span className="font-normal text-sky-300">(Take Profit)</span>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 font-mono text-[11px] font-semibold uppercase ${
+                  rs.mode === 'sweep_to_wallet' ? 'text-sky-400' : 'text-slate-500'
+                }`}
+              >
+                {rs.mode === 'sweep_to_wallet' ? 'Active' : 'Select'}
+              </span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              Send withdrawable rewards directly to your Main Wallet (
+              <span className="font-mono text-sky-300">{shortMainAddr}</span>).
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400">
+              <span>Threshold: &gt;= {rs.sweepThresholdMl} {unit}</span>
+              <span aria-hidden="true">·</span>
+              <span>Swept: {formatMl(Number(rs.totalSweptToMainWalletMl.toFixed(1)), state.mode, 1)}</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={rs.mode === 'hold_and_accumulate'}
+            disabled={strategyBusy}
+            onClick={() => void runStrategyModeSwitch('hold_and_accumulate')}
+            className={`flex flex-col justify-between rounded-lg border p-4 text-left transition-colors disabled:opacity-60 ${
+              rs.mode === 'hold_and_accumulate'
+                ? 'border-emerald-500/70 bg-emerald-950/30'
+                : 'border-slate-800 bg-[#0b1120] hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <TrendingUp
+                  className={`h-5 w-5 shrink-0 ${
+                    rs.mode === 'hold_and_accumulate' ? 'text-emerald-400' : 'text-slate-500'
+                  }`}
+                />
+                <div className="font-display text-sm font-semibold text-white">
+                  Compound &amp; Auto-Grow{' '}
+                  <span className="font-normal text-emerald-300">(Build New Pools)</span>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 font-mono text-[11px] font-semibold uppercase ${
+                  rs.mode === 'hold_and_accumulate' ? 'text-emerald-400' : 'text-slate-500'
+                }`}
+              >
+                {rs.mode === 'hold_and_accumulate' ? 'Active' : 'Select'}
+              </span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              Accumulate rewards to launch new pools (via Notify &amp; Hold) up to{' '}
+              <span className="font-mono font-semibold text-emerald-300">{rs.maxPoolCap} pools</span>.
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400">
+              <span>
+                Target: {rs.customLaunchThresholdMl.toLocaleString()} {unit} ({formatUsd(rs.customLaunchThresholdMl * price)})
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Notify &amp; Hold (Manual Go)</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={rs.mode === 'auto_fill_pools'}
+            disabled={strategyBusy}
+            onClick={() => void runStrategyModeSwitch('auto_fill_pools')}
+            className={`flex flex-col justify-between rounded-lg border p-4 text-left transition-colors disabled:opacity-60 ${
+              rs.mode === 'auto_fill_pools'
+                ? 'border-violet-500/70 bg-violet-950/30'
+                : 'border-slate-800 bg-[#0b1120] hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Layers
+                  className={`h-5 w-5 shrink-0 ${
+                    rs.mode === 'auto_fill_pools' ? 'text-violet-400' : 'text-slate-500'
+                  }`}
+                />
+                <div className="font-display text-sm font-semibold text-white">
+                  Auto-Fill Existing Pools{' '}
+                  <span className="font-normal text-violet-300">(Max Own Yield)</span>
+                </div>
+              </div>
+              <span
+                className={`shrink-0 font-mono text-[11px] font-semibold uppercase ${
+                  rs.mode === 'auto_fill_pools' ? 'text-violet-400' : 'text-slate-500'
+                }`}
+              >
+                {rs.mode === 'auto_fill_pools' ? 'Active' : 'Select'}
+              </span>
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              Compound unfilled pool rewards in-place &amp; auto-stake Staging Wallet ML via <span className="font-mono text-violet-200">delegation_stake</span> into your{' '}
+              {rs.autoFillPoolSelection === 'selected_pool' ? 'selected pool' : 'lowest-saturation pool'} until{' '}
+              <span className="font-mono font-semibold text-violet-300">{rs.autoFillTargetSaturationPct}%</span> cap, then accumulate for a new pool.
+            </p>
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-slate-400">
+              <span>Cap: ~{rs.autoFillTargetCapMl.toLocaleString()} {unit}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {rs.autoFillPoolSelection === 'selected_pool' ? 'Selected Pool' : 'Lowest Sat.'}
+              </span>
+            </div>
+          </button>
+        </div>
+
+        {/* Context Bar */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800 pt-3.5 text-xs">
+          {rs.mode === 'hold_and_accumulate' ? (
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-slate-200">
+                  Next-Pool Reserve toward Pool #{rs.nextPoolNumber}:{' '}
+                  <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                    {Math.round(rs.nextPoolReserveMl).toLocaleString()} /{' '}
+                    {rs.customLaunchThresholdMl.toLocaleString()} {unit}
+                  </span>{' '}
+                  <span className="font-mono text-slate-400 tabular-nums">
+                    ({rs.nextPoolProgressPct.toFixed(1)}%)
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">{rs.launchPlanSummary}</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    rs.readyToLaunchPool ? 'bg-emerald-400' : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(2, rs.nextPoolProgressPct))}%` }}
+                />
+              </div>
+              <p id="launch-ready-btn-desc" className="text-[11px] leading-relaxed text-slate-400">
+                <strong className="text-slate-200">Launch Ready Pool</strong> (Compound &amp; Auto-Grow · Notify &amp; Hold):{' '}
+                {rs.readyToLaunchPool
+                  ? 'Staging Vault reached your Auto-Grow target — ready to deploy '
+                  : `unlocks once Staging Vault reserve reaches ${rs.customLaunchThresholdMl.toLocaleString()} ${unit} to deploy `}
+                <span className="font-mono text-emerald-300">
+                  {launchBreakdown.pledgePerPoolMl.toLocaleString()} {unit} fixed pledge +{' '}
+                  {launchBreakdown.selfDelegationPerPoolMl.toLocaleString()} {unit} self-delg
+                </span>{' '}
+                (+{launchBreakdown.feeBufferPerPoolMl} {unit} fee buffer).
+              </p>
+              {rs.readyToLaunchPool && launchVsManual.differsInAnyStake && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-100">
+                  <div className="flex min-w-0 flex-1 items-start gap-1.5">
+                    <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                    <span>
+                      <strong className="text-amber-300">Different stake size than Deploy Mainnet Pool:</strong>{' '}
+                      Launch Ready uses{' '}
+                      <span className="font-mono text-white">
+                        {launchVsManual.launchPledgeMl.toLocaleString()} + {launchVsManual.launchSelfDelegationMl.toLocaleString()} {unit} self
+                      </span>{' '}
+                      (Threshold − {minLaunchFloorMl.toLocaleString()} {unit}); manual Deploy Mainnet Pool below uses saved Defaults (
+                      <span className="font-mono text-white">
+                        {launchVsManual.manualPledgeMl.toLocaleString()} + {launchVsManual.manualSelfDelegationMl.toLocaleString()} {unit} self
+                      </span>
+                      ).
+                    </span>
+                  </div>
+                  {onOpenGuide && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGuide('launch-vs-deploy')}
+                      className="shrink-0 font-medium text-amber-300 underline decoration-amber-400/60 underline-offset-2 hover:text-amber-200"
+                    >
+                      Compare in Guide
+                    </button>
+                  )}
+                </div>
+              )}
+              {rs.autoSpawnBlockedReason && (
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{rs.autoSpawnBlockedReason}</span>
+                </div>
+              )}
+            </div>
+          ) : rs.mode === 'auto_fill_pools' ? (
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-slate-200">
+                    {rs.autoFillPhase === 'filling_pool' && rs.autoFillActivePoolLabel ? (
+                      <>
+                        Auto-Filling{' '}
+                        <span className="font-mono font-semibold text-violet-300">
+                          {rs.autoFillActivePoolLabel}
+                        </span>{' '}
+                        toward {rs.autoFillTargetSaturationPct}% cap (~{rs.autoFillTargetCapMl.toLocaleString()} {unit})
+                      </>
+                    ) : rs.autoFillPhase === 'accumulating_next_pool' ? (
+                      <>
+                        Target Cap Reached — Next-Pool Reserve toward Pool #{rs.nextPoolNumber}:{' '}
+                        <span className="font-mono font-semibold text-emerald-400 tabular-nums">
+                          {Math.round(rs.nextPoolReserveMl).toLocaleString()} /{' '}
+                          {rs.customLaunchThresholdMl.toLocaleString()} {unit}
+                        </span>{' '}
+                        <span className="font-mono text-slate-400 tabular-nums">
+                          ({rs.nextPoolProgressPct.toFixed(1)}%)
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-amber-200">{rs.autoFillStatusSummary}</span>
+                    )}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                  <span className="text-slate-400">
+                    Staging: <strong className="text-white">{Math.round(state.liveDaemonWallet.confirmedSpendableMl).toLocaleString()} {unit}</strong>
+                  </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="text-slate-400">
+                    Min batch: <strong className="text-slate-200">{rs.autoFillMinBatchMl.toLocaleString()} {unit}</strong>
+                  </span>
+                  {rs.autoFillTotalStakedMl > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span className="text-violet-300">
+                        Auto-staked: {Math.round(rs.autoFillTotalStakedMl).toLocaleString()} {unit}
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {rs.autoFillPhase === 'filling_pool' ? (
+                <div className="space-y-1">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-violet-500 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            2,
+                            ((rs.autoFillActivePoolSaturationPct ?? 0) /
+                              Math.max(1, rs.autoFillTargetSaturationPct)) *
+                              100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
+                    <span>
+                      Current: {(rs.autoFillActivePoolSaturationPct ?? 0).toFixed(1)}% · Remaining on target:{' '}
+                      <strong className="text-violet-200">
+                        ~{Math.round(rs.autoFillRemainingToTargetMl).toLocaleString()} {unit}
+                      </strong>
+                    </span>
+                    {rs.autoFillTotalFleetRemainingMl > rs.autoFillRemainingToTargetMl + 1 && (
+                      <span>
+                        All pools remaining: ~{Math.round(rs.autoFillTotalFleetRemainingMl).toLocaleString()} {unit}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : rs.autoFillPhase === 'accumulating_next_pool' ? (
+                <div className="space-y-1">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        rs.readyToLaunchPool ? 'bg-emerald-400' : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(2, rs.nextPoolProgressPct))}%` }}
+                    />
+                  </div>
+                  <p id="launch-ready-btn-desc" className="text-[11px] text-slate-400">
+                    {rs.autoFillStatusSummary}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Inline Target Rule & Quick Cap Controls */}
+              <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+                <span className="text-slate-400">Target:</span>
+                <div className="inline-flex rounded-md border border-slate-700 bg-[#0b1120] p-0.5">
+                  <button
+                    type="button"
+                    disabled={strategyBusy}
+                    onClick={() =>
+                      void runStrategySettingUpdate({ autoFillPoolSelection: 'lowest_saturation' })
+                    }
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      rs.autoFillPoolSelection === 'lowest_saturation'
+                        ? 'bg-violet-600/80 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Lowest Saturation
+                  </button>
+                  <button
+                    type="button"
+                    disabled={strategyBusy}
+                    onClick={() =>
+                      void runStrategySettingUpdate({ autoFillPoolSelection: 'selected_pool' })
+                    }
+                    className={`rounded px-2 py-0.5 font-medium transition-colors ${
+                      rs.autoFillPoolSelection === 'selected_pool'
+                        ? 'bg-violet-600/80 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Selected Pool
+                  </button>
+                </div>
+
+                {rs.autoFillPoolSelection === 'selected_pool' && (
+                  <select
+                    aria-label="Auto-Fill target pool"
+                    disabled={strategyBusy}
+                    value={rs.autoFillTargetPoolId || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      void runStrategySettingUpdate({
+                        autoFillPoolSelection: 'selected_pool',
+                        autoFillTargetPoolId: val || null,
+                      });
+                    }}
+                    className="rounded border border-slate-700 bg-[#0b1120] px-2 py-0.5 font-mono text-[11px] text-white"
+                  >
+                    <option value="">Choose active pool…</option>
+                    {state.pools
+                      .filter(
+                        (p) =>
+                          p.state !== 'DECOMMISSIONING' &&
+                          p.state !== 'UNBONDING_LOCK' &&
+                          p.state !== 'SWEPT_COMPLETE'
+                      )
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label} ({p.saturationPct.toFixed(1)}% sat.)
+                        </option>
+                      ))}
+                  </select>
+                )}
+
+                <span className="ml-1 text-slate-400">Cap:</span>
+                {[90, 95, 100].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    disabled={strategyBusy}
+                    onClick={() =>
+                      void runStrategySettingUpdate({ autoFillTargetSaturationPct: pct })
+                    }
+                    className={`rounded border px-2 py-0.5 font-mono text-[11px] ${
+                      Math.abs(rs.autoFillTargetSaturationPct - pct) < 0.05
+                        ? 'border-violet-500/70 bg-violet-500/20 text-violet-200'
+                        : 'border-slate-700 bg-[#0b1120] text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+
+              {rs.autoFillPhase === 'saturated_at_cap' && (
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-200">
+                  <Info className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                  <span>
+                    Target pool(s) are already at your {rs.autoFillTargetSaturationPct}% cap at Max Pool Cap ({activePools.length}/{rs.maxPoolCap}). Choose an unfilled pool, switch to Lowest Saturation, raise Max Pool Cap, or switch to Sweep to Main Wallet.
+                  </span>
+                </div>
+              )}
+
+              {!state.autopilotEnabled && rs.autoFillPhase === 'filling_pool' && (
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                  <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    Autopilot is OFF — turn Autopilot ON to auto-stake spendable Staging ML automatically, or click <strong>Top Up Self-Delegation</strong> on any pool card below.
+                  </span>
+                </div>
+              )}
+
+              {rs.autoSpawnBlockedReason && (
+                <div className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{rs.autoSpawnBlockedReason}</span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-slate-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-sky-400" />
+              <span>
+                {rs.pendingUnlockedSweepMl > 0
+                  ? `Routing ${Math.round(rs.pendingUnlockedSweepMl).toLocaleString()} ${unit} spendable reserve to your Main Wallet on the next cycle.`
+                  : `Take Profit active: rewards >= ${rs.sweepThresholdMl} ${unit} sweep to ${shortMainAddr}.`}
+              </span>
+            </div>
+          )}
+
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            {/* M11: Never hide Launch Ready Pool behind legacy launchBehavior */}
+            {(rs.mode === 'hold_and_accumulate' ||
+              (rs.mode === 'auto_fill_pools' && rs.autoFillPhase === 'accumulating_next_pool')) &&
+              rs.readyToLaunchPool && (
+              <>
+                <button
+                  type="button"
+                  disabled={launchingPool}
+                  onClick={handleLaunchReadyClick}
+                  aria-describedby="launch-ready-btn-desc"
+                  title={`Auto-Grow launch: fixed 40,000 ML pledge + ${launchBreakdown.selfDelegationPerPoolMl.toLocaleString()} ML self-delegation + ${launchBreakdown.feeBufferPerPoolMl} ML fee`}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 whitespace-nowrap hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {launchingPool
+                      ? 'Launching…'
+                      : `Launch Ready ${rs.readyPoolsCount > 1 ? `Pools (${rs.readyPoolsCount})` : 'Pool'}`}
+                  </span>
+                </button>
+                <span className="font-mono text-[10px] text-emerald-300/90">
+                  Auto-Grow · 40,000 + {launchBreakdown.selfDelegationPerPoolMl.toLocaleString()} {unit} self
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 2. Active Staking Pools */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-white">
+              Active Staking Pools ({activePools.length} of {rs.maxPoolCap} Cap)
+            </h2>
+            <p className="text-xs text-slate-400">
+              All pools share one local <span className="font-mono text-slate-300">node-daemon</span> on 127.0.0.1.
+            </p>
+          </div>
+
+          <div className="flex flex-col items-end gap-1">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={deployingPool || state.resourceGuard.lowDiskBrake.emergencyBrakeActive}
+                onClick={() => {
+                  setDeployPoolError(null);
+                  setDeployPoolModalOpen(true);
+                }}
+                aria-describedby="deploy-mainnet-btn-desc"
+                title={`Manual deploy (always available): uses saved Global Defaults (${manualBreakdown.pledgePerPoolMl.toLocaleString()} ML pledge + ${manualBreakdown.selfDelegationPerPoolMl.toLocaleString()} ML self-delegation + ${manualBreakdown.feeBufferPerPoolMl} ML fee)`}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Rocket className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{deployingPool ? 'Deploying…' : 'Deploy Mainnet Pool'}</span>
+              </button>
+            </div>
+            <span
+              id="deploy-mainnet-btn-desc"
+              className="text-right font-mono text-[10px] text-slate-400"
+            >
+              Manual deploy (anytime) · Saved Defaults:{' '}
+              <span className="text-slate-200">
+                {manualBreakdown.pledgePerPoolMl.toLocaleString()} {unit} pledge +{' '}
+                {manualBreakdown.selfDelegationPerPoolMl.toLocaleString()} {unit} self
+              </span>{' '}
+              (+{manualBreakdown.feeBufferPerPoolMl} {unit} fee)
+            </span>
+          </div>
+        </div>
+
+        {(rs.mode === 'hold_and_accumulate' ||
+          (rs.mode === 'auto_fill_pools' && rs.autoFillPhase === 'accumulating_next_pool')) &&
+          !rs.readyToLaunchPool &&
+          launchVsManual.differsInAnyStake && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/30 bg-sky-950/20 px-3.5 py-2 text-[11px] text-sky-100">
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+              <span>
+                <strong className="text-white">Two launch paths differ in stake size:</strong>{' '}
+                <strong className="text-emerald-300">Launch Ready Pool</strong> (Auto-Grow) deploys{' '}
+                <span className="font-mono text-white">
+                  {launchVsManual.launchPledgeMl.toLocaleString()} {unit} pledge +{' '}
+                  {launchVsManual.launchSelfDelegationMl.toLocaleString()} {unit} self-delg
+                </span>
+                ; <strong className="text-sky-300">Deploy Mainnet Pool</strong> (manual) deploys saved Defaults (
+                <span className="font-mono text-white">
+                  {launchVsManual.manualPledgeMl.toLocaleString()} {unit} pledge +{' '}
+                  {launchVsManual.manualSelfDelegationMl.toLocaleString()} {unit} self-delg
+                </span>
+                ) anytime.
+              </span>
+            </div>
+            {onOpenGuide && (
+              <button
+                type="button"
+                onClick={() => onOpenGuide('launch-vs-deploy')}
+                className="shrink-0 font-medium text-sky-300 underline decoration-sky-400/60 underline-offset-2 hover:text-sky-200"
+              >
+                Compare in Guide
+              </button>
+            )}
+          </div>
+        )}
+
+        {topUpNoticeBanner && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-violet-500/40 bg-violet-950/25 px-3.5 py-2 text-xs text-violet-100"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-violet-400" aria-hidden="true" />
+              <span>{topUpNoticeBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTopUpNoticeBanner(null)}
+              className="rounded border border-violet-500/35 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {unstakeNoticeBanner && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-950/25 px-3.5 py-2 text-xs text-amber-100"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+              <span>{unstakeNoticeBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUnstakeNoticeBanner(null)}
+              className="rounded border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-500/25"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          {state.pools.length === 0 && (
+            <div className="rounded-xl border border-slate-800 bg-[#111827] p-6 text-center text-xs text-slate-400 xl:col-span-2">
+              <p className="font-medium text-slate-200">
+                No Live Mainnet staking pools deployed yet.
+              </p>
+              <p className="mt-1">
+                Fund Account 0 in Wallets &amp; Custody with &gt;= {manualBreakdown.totalPerPoolMl.toLocaleString()} ML (saved Default Pledge + Self-Delegation + {manualBreakdown.feeBufferPerPoolMl} ML fee buffer), then click Deploy Mainnet Pool above.
+              </p>
+            </div>
+          )}
+
+          {state.pools.map((pool) => {
+            const traffic = getTrafficLightMeta(
+              pool,
+              observedBlockTimeSec,
+              elapsedSinceAnchorSec,
+              countdownNowMs,
+              activeChainHeight,
+              unbondingAnchorMs
+            );
+            const earnedMl =
+              pool.compoundedPledgeRewardsMl +
+              pool.selfDelegation.totalHarvestedMl +
+              pool.selfDelegation.pendingRewardsMl;
+            const satBarWidth = Math.min(100, Math.max(2, pool.saturationPct));
+            const satColor =
+              pool.saturationPct > 100
+                ? 'bg-rose-500'
+                : pool.saturationPct >= 85
+                  ? 'bg-amber-400'
+                  : 'bg-emerald-500';
+            const isCreating = pool.state === 'CREATING_POOL';
+            const isAwaitingColdSign = pool.state === 'DECOMMISSIONING';
+            const isDecommissioningOrDone =
+              isCreating ||
+              isAwaitingColdSign ||
+              pool.state === 'UNBONDING_LOCK' ||
+              pool.state === 'SWEPT_COMPLETE';
+            const isPaused = pool.state === 'PAUSED_MAINTENANCE';
+
+            return (
+              <article
+                key={pool.id}
+                className={`rounded-xl border bg-[#111827] p-4 transition-colors ${traffic.toneBorder}`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {pool.state === 'STAKING_ACTIVE' ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                    ) : pool.state === 'OVERSATURATED_HOLD' ? (
+                      <Clock className="h-4 w-4 shrink-0 text-amber-400" />
+                    ) : pool.state === 'PAUSED_MAINTENANCE' ? (
+                      <Pause className="h-4 w-4 shrink-0 text-sky-400" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+                    )}
+                    <h3 className="font-display text-sm font-semibold text-white">
+                      {pool.label}
+                    </h3>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {pool.poolAddress.slice(0, 12)}…{pool.poolAddress.slice(-5)}
+                    </span>
+                  </div>
+                  <span className={`font-mono text-xs font-semibold ${traffic.toneText}`}>
+                    {traffic.label}
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-1 gap-3 border-t border-slate-800/80 pt-3 sm:grid-cols-2">
+                  <div>
+                    <div className="text-[11px] text-slate-400">Pledge &amp; Self-Delegation</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-white tabular-nums">
+                      {formatMl(pool.pledgeMl, state.mode)}{' '}
+                      <span className="text-slate-600">+</span>{' '}
+                      <span className="text-sky-400">
+                        {pool.selfDelegation.enabled
+                          ? `${pool.selfDelegation.stakedMl.toLocaleString()} ${unit} self`
+                          : '0 self'}
+                      </span>
+                    </div>
+                    {(pool.pendingSelfDelegationTargetMl ?? 0) > 0 && (
+                      <div className="mt-1 font-mono text-[10px] text-violet-300">
+                        Pending top-up: +{(pool.pendingSelfDelegationTargetMl ?? 0).toLocaleString()} {unit} awaiting confirmation
+                      </div>
+                    )}
+                    {pool.selfDelegation.pendingUnstakeTxId && (
+                      <div className="mt-1 font-mono text-[10px] text-amber-300">
+                        {pool.selfDelegation.pendingUnstakeAmbiguousTimeout
+                          ? 'Unstake timed out — sync wallet & verify balance before retrying'
+                          : `Pending unstake: -${(pool.selfDelegation.pendingUnstakeAmountMl ?? 0).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${unit} awaiting confirmation`}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="sm:text-right">
+                    <div className="text-[11px] text-slate-400">Earned Rewards</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400 tabular-nums">
+                      {formatMl(Number(earnedMl.toFixed(1)), state.mode, 1)}{' '}
+                      <span className="text-xs font-normal text-slate-400">
+                        ({formatUsd(earnedMl * price)})
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-3">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-400">Saturation (600,000 ML Cap)</span>
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        pool.saturationPct > 100
+                          ? 'text-rose-400'
+                          : pool.saturationPct >= 85
+                            ? 'text-amber-300'
+                            : 'text-emerald-400'
+                      }`}
+                    >
+                      {pool.saturationPct.toFixed(1)}%
+                      {pool.yieldDilutionPct > 0
+                        ? ` · -${pool.yieldDilutionPct.toFixed(1)}% dilution`
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${satColor}`}
+                      style={{ width: `${satBarWidth}%` }}
+                    />
+                  </div>
+                </div>
+
+                {pool.state === 'UNBONDING_LOCK' && (() => {
+                  const cd = formatUnbondingCountdown({
+                    blocksRemaining: pool.unbondingBlocksRemaining,
+                    totalBlocks: pool.unbondingTotalBlocks,
+                    startHeight: pool.unbondingStartHeight,
+                    currentHeight: activeChainHeight,
+                    blockTimeSeconds: observedBlockTimeSec,
+                    elapsedSinceAnchorSec,
+                    anchorMs: unbondingAnchorMs,
+                    nowMs: countdownNowMs,
+                  });
+                  return (
+                    <div className="mt-3 rounded-lg border border-rose-500/35 bg-rose-500/10 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-rose-200">
+                          <Clock className="h-3.5 w-3.5 text-rose-400" />
+                          <span>Pool Unbonding Countdown</span>
+                        </span>
+                        <span className="font-mono font-semibold text-rose-300 tabular-nums">
+                          {cd.isMatured ? 'Matured · Ready to Spend' : `${cd.etaShort} remaining`}
+                        </span>
+                      </div>
+                      <div
+                        className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800"
+                        role="progressbar"
+                        aria-label={`${pool.label} unbonding progress`}
+                        aria-valuenow={Math.round(cd.progressPct)}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <div
+                          className="h-full rounded-full bg-rose-500 transition-all duration-300"
+                          style={{ width: `${cd.progressPct}%` }}
+                        />
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-300 tabular-nums">
+                        <span>
+                          {cd.remainingBlocks.toLocaleString()} of {cd.totalBlocks.toLocaleString()} blocks left ({cd.progressPct.toFixed(1)}%)
+                        </span>
+                        <span>
+                          {cd.unlockHeight !== null ? `Unlock #${cd.unlockHeight.toLocaleString()}` : '7,200-block lock'}
+                          {cd.unlockDateLabel ? ` · Est. ${cd.unlockDateLabel}` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {hasUnsweptPostDecommissionSelfDelegation(pool) && (() => {
+                  const unsweptTotalMl = getPoolSelfDelegationTotalMl(pool);
+                  return (
+                    <div
+                      role="alert"
+                      className="mt-3 rounded-lg border border-amber-500/50 bg-amber-950/30 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
+                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                            <span>
+                              Unswept Self-Delegation Remaining (
+                              {unsweptTotalMl.toLocaleString(undefined, { maximumFractionDigits: 4 })} {unit})
+                            </span>
+                          </div>
+                          <p className="text-[11px] leading-relaxed text-amber-100/90">
+                            This decommissioned pool earns 0% yield and your self-delegation has not entered
+                            its 7,200-block (~10-day) unbonding lock yet. ML-PoolOps retries automatically once
+                            your hot wallet is unlocked, or you can sweep it now.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(busyPoolIds[pool.id]) || unstakeBusy}
+                          aria-label={`Sweep Self-Delegation for ${pool.label}`}
+                          onClick={() => {
+                            setUnstakeError(null);
+                            setUnstakeTargetPoolId(pool.id);
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white whitespace-nowrap hover:bg-amber-500 disabled:opacity-50"
+                        >
+                          <MinusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Sweep Self-Delegation</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(pool.state === 'UNBONDING_LOCK' || pool.state === 'SWEPT_COMPLETE') &&
+                  pool.selfDelegation.pendingUnstakeTxId && (
+                    <div className="mt-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-100">
+                      {pool.selfDelegation.pendingUnstakeAmbiguousTimeout
+                        ? `Post-decommission self-delegation sweep timed out without a tx_id — sync wallet & verify balance before retrying.`
+                        : `Post-decommission self-delegation sweep (-${(pool.selfDelegation.pendingUnstakeAmountMl ?? 0).toLocaleString(undefined, { maximumFractionDigits: 4 })} ${unit}) confirming in mempool — 7,200-block unbonding lock begins on confirmation.`}
+                    </div>
+                  )}
+
+                {(() => {
+                  const poolUnbondingDelgs = activeUnbondingDelegations.filter(
+                    (lk) =>
+                      (lk.poolId &&
+                        (lk.poolId.toLowerCase() === pool.poolAddress.toLowerCase() ||
+                          lk.poolId.toLowerCase() === pool.id.toLowerCase())) ||
+                      (pool.selfDelegation.delegationId &&
+                        lk.delegationId &&
+                        lk.delegationId.toLowerCase() ===
+                          pool.selfDelegation.delegationId.toLowerCase())
+                  );
+                  if (poolUnbondingDelgs.length === 0) return null;
+                  return (
+                    <div className="mt-3 space-y-2 rounded-lg border border-amber-500/35 bg-amber-500/10 p-3">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-amber-200">
+                          <Clock className="h-3.5 w-3.5 text-amber-400" />
+                          <span>
+                            Delegation Unstaking Countdown ({poolUnbondingDelgs.length})
+                          </span>
+                        </span>
+                        <span className="font-mono text-amber-300/90">7,200-block lock</span>
+                      </div>
+                      {(expandedPoolUnbondingIds[pool.id]
+                        ? poolUnbondingDelgs
+                        : poolUnbondingDelgs.slice(0, 3)
+                      ).map((lk) => {
+                        const cd = formatUnbondingCountdown({
+                          blocksRemaining: lk.blocksRemaining,
+                          totalBlocks: lk.totalBlocks,
+                          startHeight: lk.startHeight,
+                          unlockHeight: lk.unlockHeight,
+                          currentHeight: activeChainHeight,
+                          blockTimeSeconds: observedBlockTimeSec,
+                          elapsedSinceAnchorSec: lk.pendingMempool ? 0 : elapsedSinceAnchorSec,
+                          anchorMs: unbondingAnchorMs,
+                          nowMs: countdownNowMs,
+                          pendingMempool: lk.pendingMempool === true,
+                        });
+                        return (
+                          <div
+                            key={lk.id}
+                            className="rounded-md border border-amber-500/20 bg-[#0b1120]/80 px-2.5 py-2 text-[11px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                              <span className="font-mono font-semibold text-white tabular-nums">
+                                {formatMl(lk.amountMl, state.mode, 2)}{' '}
+                                <span className="font-normal text-slate-400">
+                                  ({lk.kind === 'delegation_unstake'
+                                    ? 'Unstake Sweep'
+                                    : lk.kind === 'pool_decommission'
+                                      ? 'Pool Decommission'
+                                      : 'Harvest Lock'})
+                                </span>
+                              </span>
+                              <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                                {lk.pendingMempool
+                                  ? `Mempool · ~${cd.etaShort}`
+                                  : cd.isMatured
+                                    ? 'Matured · Spendable'
+                                    : `${cd.etaShort} (${cd.remainingBlocks.toLocaleString()} blks)`}
+                              </span>
+                            </div>
+                            <div
+                              className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-slate-800"
+                              role="progressbar"
+                              aria-label={`${lk.poolLabel} delegation unbonding progress`}
+                              aria-valuenow={Math.round(cd.progressPct)}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                            >
+                              <div
+                                className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                                style={{ width: `${cd.progressPct}%` }}
+                              />
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center justify-between gap-1 font-mono text-[10px] text-slate-400 tabular-nums">
+                              <span>
+                                {lk.delegationId
+                                  ? `${lk.delegationId.slice(0, 11)}…${lk.delegationId.slice(-5)}`
+                                  : lk.poolLabel}
+                              </span>
+                              <span>
+                                {lk.pendingMempool
+                                  ? 'Countdown starts on confirmation'
+                                  : `${cd.unlockHeight !== null ? `Unlock #${cd.unlockHeight.toLocaleString()}` : ''}${cd.unlockDateLabel ? `${cd.unlockHeight !== null ? ' · ' : ''}Est. ${cd.unlockDateLabel}` : ''}`}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {poolUnbondingDelgs.length > 3 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-amber-200/90">
+                          <span className="font-mono">
+                            {expandedPoolUnbondingIds[pool.id]
+                              ? `Showing all ${poolUnbondingDelgs.length} active delegation locks`
+                              : `+${poolUnbondingDelgs.length - 3} more active delegation lock${poolUnbondingDelgs.length - 3 === 1 ? '' : 's'}`}
+                          </span>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedPoolUnbondingIds((prev) => ({
+                                  ...prev,
+                                  [pool.id]: !prev[pool.id],
+                                }))
+                              }
+                              className="font-semibold text-amber-300 underline decoration-amber-400/60 underline-offset-2 hover:text-amber-200"
+                            >
+                              {expandedPoolUnbondingIds[pool.id]
+                                ? 'Show fewer'
+                                : `Show all ${poolUnbondingDelgs.length}`}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onNavigateTab('activity')}
+                              className="font-medium text-amber-300 underline decoration-amber-400/60 underline-offset-2 hover:text-amber-200"
+                            >
+                              View all in Maturity Queue
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {isAwaitingColdSign && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/30 pt-3">
+                    <span className="text-xs text-amber-200">
+                      Unsigned Cold Decommission request ready — sign in Wallets &amp; Custody.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('wallets')}
+                      className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500"
+                    >
+                      Open Wallets &amp; Scan QR
+                    </button>
+                  </div>
+                )}
+
+                {!isDecommissioningOrDone && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(busyPoolIds[pool.id])}
+                        onClick={() =>
+                          requestPoolAction(pool, isPaused ? 'resume_staking' : 'pause_maintenance')
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-xs font-medium text-sky-300 whitespace-nowrap hover:bg-sky-500/20 disabled:opacity-50"
+                      >
+                        {busyPoolIds[pool.id] ? (
+                          <span>Working…</span>
+                        ) : isPaused ? (
+                          <>
+                            <Play className="h-3.5 w-3.5" />
+                            <span>Resume Fleet</span>
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="h-3.5 w-3.5" />
+                            <span>Pause Fleet (No Lock)</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={
+                          Boolean(busyPoolIds[pool.id]) ||
+                          topUpBusy ||
+                          (pool.pendingSelfDelegationTargetMl ?? 0) > 0 ||
+                          Boolean(pool.selfDelegation.pendingUnstakeTxId)
+                        }
+                        aria-label={`Top Up Self-Delegation for ${pool.label}`}
+                        onClick={() => {
+                          setTopUpError(null);
+                          setTopUpTargetPoolId(pool.id);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-1.5 text-xs font-medium text-violet-200 whitespace-nowrap hover:bg-violet-500/20 disabled:opacity-50"
+                      >
+                        <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Top Up Self-Delegation</span>
+                      </button>
+
+                      {Boolean(pool.selfDelegation.delegationId) &&
+                        (getPoolSelfDelegationTotalMl(pool) > 0 ||
+                          Boolean(pool.selfDelegation.pendingUnstakeTxId)) && (
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(busyPoolIds[pool.id]) ||
+                              unstakeBusy ||
+                              Boolean(pool.selfDelegation.pendingUnstakeTxId) ||
+                              Boolean(pool.selfDelegation.pendingHarvestTxId) ||
+                              (pool.pendingSelfDelegationTargetMl ?? 0) > 0
+                            }
+                            aria-label={`Unstake Self-Delegation for ${pool.label}`}
+                            onClick={() => {
+                              setUnstakeError(null);
+                              setUnstakeTargetPoolId(pool.id);
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 whitespace-nowrap hover:bg-amber-500/20 disabled:opacity-50"
+                          >
+                            <MinusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {pool.selfDelegation.pendingUnstakeTxId
+                                ? 'Unstaking…'
+                                : 'Unstake Self-Delegation'}
+                            </span>
+                          </button>
+                        )}
+
+                      {pool.selfDelegation.enabled &&
+                        (pool.state === 'STAKING_ACTIVE' ||
+                          pool.state === 'OVERSATURATED_HOLD') && (
+                          <button
+                            type="button"
+                            disabled={
+                              Boolean(busyPoolIds[pool.id]) ||
+                              Boolean(pool.selfDelegation.pendingUnstakeTxId)
+                            }
+                            onClick={() => requestPoolAction(pool, 'harvest_now')}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 whitespace-nowrap hover:bg-emerald-500/20 disabled:opacity-50"
+                          >
+                            <span>Harvest Now</span>
+                          </button>
+                        )}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={
+                        Boolean(busyPoolIds[pool.id]) ||
+                        Boolean(pool.selfDelegation.pendingUnstakeTxId) ||
+                        Boolean(pool.selfDelegation.pendingHarvestTxId)
+                      }
+                      title={
+                        pool.selfDelegation.pendingUnstakeTxId
+                          ? 'Wait for the in-flight self-delegation unstake/sweep to confirm before decommissioning.'
+                          : pool.selfDelegation.pendingHarvestTxId
+                            ? 'Wait for the in-flight reward harvest to confirm before decommissioning.'
+                            : undefined
+                      }
+                      onClick={() => setConfirmDecommissionId(pool.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 whitespace-nowrap hover:bg-rose-500/20 disabled:opacity-50"
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>Decommission</span>
+                    </button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div>
+
+        {hasActiveUnbonding && (
+          <div className="rounded-xl border border-amber-500/35 bg-[#111827] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-amber-400" />
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-white">
+                    Unbonding &amp; Unstaking Countdowns ({unbondingPools.length + activeUnbondingDelegations.length})
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Live 7,200-block (~10-day) maturity lock timers across decommissioned pools and withdrawn delegations.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('activity')}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-amber-500/50 hover:text-white"
+              >
+                <span>Open Full Maturity Queue</span>
+                <ArrowRight className="h-3 w-3" />
+              </button>
+            </div>
+            <div className="mt-3 grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+              {unbondingPools.map((pool) => {
+                const cd = formatUnbondingCountdown({
+                  blocksRemaining: pool.unbondingBlocksRemaining,
+                  totalBlocks: pool.unbondingTotalBlocks,
+                  startHeight: pool.unbondingStartHeight,
+                  currentHeight: activeChainHeight,
+                  blockTimeSeconds: observedBlockTimeSec,
+                  elapsedSinceAnchorSec,
+                  anchorMs: unbondingAnchorMs,
+                  nowMs: countdownNowMs,
+                });
+                return (
+                  <div
+                    key={`ov-unbond-pool-${pool.id}`}
+                    className="rounded-lg border border-rose-500/30 bg-[#0b1120] p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
+                          POOL UNBONDING
+                        </span>
+                        <span className="font-semibold text-white">{pool.label}</span>
+                      </div>
+                      <span className="font-mono font-semibold text-rose-300 tabular-nums">
+                        {cd.isMatured ? 'Matured · Ready to Spend' : `${cd.etaShort} left`}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-slate-300 tabular-nums">
+                      <span>{formatMl(pool.pledgeMl + pool.compoundedPledgeRewardsMl, state.mode, 2)}</span>
+                      <span>
+                        {cd.remainingBlocks.toLocaleString()} of {cd.totalBlocks.toLocaleString()} blocks left
+                        {cd.unlockDateLabel ? ` · Est. ${cd.unlockDateLabel}` : ''}
+                      </span>
+                    </div>
+                    <div
+                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800"
+                      role="progressbar"
+                      aria-label={`${pool.label} pool unbonding progress`}
+                      aria-valuenow={Math.round(cd.progressPct)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="h-full rounded-full bg-rose-500 transition-all duration-300"
+                        style={{ width: `${cd.progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+              {(showAllOverviewUnbonding
+                ? activeUnbondingDelegations
+                : activeUnbondingDelegations.slice(0, 6)
+              ).map((lk) => {
+                const cd = formatUnbondingCountdown({
+                  blocksRemaining: lk.blocksRemaining,
+                  totalBlocks: lk.totalBlocks,
+                  startHeight: lk.startHeight,
+                  unlockHeight: lk.unlockHeight,
+                  currentHeight: activeChainHeight,
+                  blockTimeSeconds: observedBlockTimeSec,
+                  elapsedSinceAnchorSec: lk.pendingMempool ? 0 : elapsedSinceAnchorSec,
+                  anchorMs: unbondingAnchorMs,
+                  nowMs: countdownNowMs,
+                  pendingMempool: lk.pendingMempool === true,
+                });
+                return (
+                  <div
+                    key={`ov-unbond-delg-${lk.id}`}
+                    className={`rounded-lg border bg-[#0b1120] p-3 text-xs ${
+                      lk.kind === 'pool_decommission'
+                        ? 'border-rose-500/30'
+                        : 'border-amber-500/30'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                            lk.kind === 'pool_decommission'
+                              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                              : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          {lk.kind === 'delegation_unstake'
+                            ? 'DELEGATION UNSTAKING'
+                            : lk.kind === 'pool_decommission'
+                              ? 'POOL UNBONDING'
+                              : 'DELEGATION HARVEST'}
+                        </span>
+                        <span className="font-semibold text-white">{lk.poolLabel}</span>
+                      </div>
+                      <span className="font-mono font-semibold text-amber-300 tabular-nums">
+                        {lk.pendingMempool
+                          ? `Mempool · ~${cd.etaShort}`
+                          : cd.isMatured
+                            ? 'Matured · Spendable'
+                            : `${cd.etaShort} left`}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] text-slate-300 tabular-nums">
+                      <span>{formatMl(lk.amountMl, state.mode, 2)}</span>
+                      <span>
+                        {cd.remainingBlocks.toLocaleString()} of {cd.totalBlocks.toLocaleString()} blocks left
+                        {!lk.pendingMempool && cd.unlockDateLabel ? ` · Est. ${cd.unlockDateLabel}` : ''}
+                      </span>
+                    </div>
+                    <div
+                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800"
+                      role="progressbar"
+                      aria-label={`${lk.poolLabel} delegation unbonding progress`}
+                      aria-valuenow={Math.round(cd.progressPct)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className="h-full rounded-full bg-amber-400 transition-all duration-300"
+                        style={{ width: `${cd.progressPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {activeUnbondingDelegations.length > 6 && (
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-[#0b1120] px-3 py-2 text-xs text-amber-200/90">
+                <span className="font-mono">
+                  {showAllOverviewUnbonding
+                    ? `Showing all ${activeUnbondingDelegations.length} active delegation unbonding locks`
+                    : `+${activeUnbondingDelegations.length - 6} more active delegation unbonding lock${activeUnbondingDelegations.length - 6 === 1 ? '' : 's'} not shown here`}
+                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllOverviewUnbonding((prev) => !prev)}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                  >
+                    <span>
+                      {showAllOverviewUnbonding
+                        ? 'Show fewer'
+                        : `Show all ${activeUnbondingDelegations.length}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('activity')}
+                    className="inline-flex items-center gap-1 font-semibold text-amber-300 hover:text-amber-200"
+                  >
+                    <span>
+                      Open Full Maturity Queue ({unbondingPools.length + activeUnbondingDelegations.length})
+                    </span>
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 3. ADVANCED VIEW — Yield & Fee Calculator, Oversaturation Rules & RPC/Harvest Telemetry */}
+      {advancedMode && (
+        <div className="space-y-6">
+          {/* 3A. Advanced Strategy Parameters */}
+          <section className="space-y-4 rounded-xl border border-slate-800 bg-[#111827] p-5">
+            <div className="sr-only" aria-live="polite" aria-atomic="true">
+              {strategyLiveAnnouncement}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+                  <h2 className="font-display text-base font-semibold text-white">
+                    Reward Strategy Parameters &amp; Thresholds
+                  </h2>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  Changes save automatically when you leave a field, press Enter, or release the slider. Never deploys pools or restarts active pools.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenGuide && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenGuide('thresholds-vs-defaults')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-[#0b1120] px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:border-sky-500/50 hover:text-sky-200"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Thresholds vs. Defaults</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={refreshingPrice}
+                  onClick={async () => {
+                    setRefreshingPrice(true);
+                    try {
+                      await onRefreshLiveMlPrice();
+                    } finally {
+                      setRefreshingPrice(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b1120] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingPrice ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Refresh Live ML Price (${rs.baseMlUsdPrice.toFixed(4)})</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4 text-xs">
+              {/* Max Pool Cap */}
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="strategy-max-pool-cap" className="block font-medium text-slate-200">
+                    Max Pool Cap (Auto-Grow)
+                  </label>
+                  {strategyFieldSaved.maxPoolCap && (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      <span>Saved</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between font-mono text-white">
+                  <span>{capDraft} / {MAX_GLOBAL_FLEET_POOLS} pools</span>
+                </div>
+                <input
+                  id="strategy-max-pool-cap"
+                  type="range"
+                  min={1}
+                  max={MAX_GLOBAL_FLEET_POOLS}
+                  value={capDraft}
+                  aria-describedby={
+                    strategyFieldErrors.maxPoolCap
+                      ? 'strategy-max-pool-cap-help strategy-max-pool-cap-error'
+                      : 'strategy-max-pool-cap-help'
+                  }
+                  onPointerDown={() => {
+                    capDraggingRef.current = true;
+                  }}
+                  onPointerCancel={() => {
+                    capDraggingRef.current = false;
+                  }}
+                  onChange={(e) => {
+                    delete lastSubmittedStrategyRef.current.maxPoolCap;
+                    setCapDraft(Number(e.target.value));
+                    clearStrategyFieldError('maxPoolCap');
+                  }}
+                  onPointerUp={(e) => {
+                    capDraggingRef.current = false;
+                    const nextCap = Number((e.currentTarget as HTMLInputElement).value);
+                    void commitMaxPoolCap(nextCap);
+                  }}
+                  onKeyUp={(e) => {
+                    const nextCap = Number((e.currentTarget as HTMLInputElement).value);
+                    void commitMaxPoolCap(nextCap);
+                  }}
+                  onBlur={(e) => {
+                    capDraggingRef.current = false;
+                    const nextCap = Number((e.currentTarget as HTMLInputElement).value);
+                    void commitMaxPoolCap(nextCap);
+                  }}
+                  className="w-full"
+                />
+                <p id="strategy-max-pool-cap-help" className="text-[11px] leading-snug text-slate-400">
+                  Max pools Auto-Grow / Launch Ready Pool can scale to before switching to Sweep. Does not limit manual Deploy Mainnet Pool.
+                </p>
+                {strategyFieldErrors.maxPoolCap && (
+                  <p
+                    id="strategy-max-pool-cap-error"
+                    className="flex items-start gap-1 text-[11px] text-rose-300"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                    <span>{strategyFieldErrors.maxPoolCap.message}</span>
+                  </p>
+                )}
+              </div>
+
+              {/* New Pool Launch Threshold */}
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="strategy-launch-threshold" className="block font-medium text-slate-200">
+                    New Pool Launch Threshold ({unit})
+                  </label>
+                  {strategyFieldSaved.launchTotalMl && (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      <span>Saved</span>
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="strategy-launch-threshold"
+                  type="number"
+                  min={minLaunchFloorMl}
+                  max={MAX_LAUNCH_THRESHOLD_ML}
+                  step={1}
+                  value={launchTotalMlText}
+                  aria-invalid={strategyFieldErrors.launchTotalMl ? 'true' : 'false'}
+                  aria-describedby={
+                    strategyFieldErrors.launchTotalMl
+                      ? 'strategy-launch-threshold-help strategy-launch-threshold-error'
+                      : 'strategy-launch-threshold-help'
+                  }
+                  onFocus={() => {
+                    focusedFieldRef.current = 'launchTotalMl';
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    delete lastSubmittedStrategyRef.current.launchTotalMl;
+                    setLaunchTotalMlText(val);
+                    setStrategyFieldSaved((prev) => (prev.launchTotalMl ? { ...prev, launchTotalMl: false } : prev));
+                    if (strategyFieldErrors.launchTotalMl) {
+                      const check = validateLaunchThresholdInput(
+                        val,
+                        minLaunchFloorMl,
+                        rs.customLaunchThresholdMl
+                      );
+                      if (check.ok) clearStrategyFieldError('launchTotalMl');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void commitLaunchThresholdValue(e.currentTarget.value);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    focusedFieldRef.current = null;
+                    void commitLaunchThresholdValue(e.target.value);
+                  }}
+                  className={`w-full rounded border bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white ${
+                    strategyFieldErrors.launchTotalMl
+                      ? 'border-rose-500/80 bg-rose-950/20'
+                      : 'border-slate-700'
+                  }`}
+                />
+                {(() => {
+                  const previewCheck = validateLaunchThresholdInput(
+                    launchTotalMlText,
+                    minLaunchFloorMl,
+                    rs.customLaunchThresholdMl
+                  );
+                  const previewTotal = previewCheck.ok
+                    ? previewCheck.value
+                    : rs.customLaunchThresholdMl;
+                  const previewSelf = previewCheck.ok
+                    ? (previewCheck.derivedSelfDelegationMl ?? 0)
+                    : launchBreakdown.selfDelegationPerPoolMl;
+                  return (
+                    <div className="font-mono text-[10px] text-slate-300">
+                      {!previewCheck.ok ? 'Saved: ' : ''}≈ {formatUsd(previewTotal * price)} · Self-Delg: {previewSelf.toLocaleString()} {unit}
+                    </div>
+                  );
+                })()}
+                <p id="strategy-launch-threshold-help" className="text-[11px] leading-snug text-slate-400">
+                  Total reserve required to unlock Launch Ready Pool (min {minLaunchFloorMl.toLocaleString()} {unit} = 40,000 {unit} pledge + {launchBreakdown.feeBufferPerPoolMl} {unit} fee buffer; anything above {minLaunchFloorMl.toLocaleString()} {unit} becomes self-delegation).
+                </p>
+                {strategyFieldErrors.launchTotalMl && (
+                  <div
+                    id="strategy-launch-threshold-error"
+                    className="space-y-1.5 rounded-md border border-rose-500/45 bg-rose-950/35 px-2.5 py-2 text-[11px] text-rose-200"
+                  >
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                      <span>{strategyFieldErrors.launchTotalMl.message}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {strategyFieldErrors.launchTotalMl.suggestedValue !== undefined && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const nextVal = strategyFieldErrors.launchTotalMl?.suggestedValue;
+                            if (nextVal !== undefined) {
+                              delete lastSubmittedStrategyRef.current.launchTotalMl;
+                              setLaunchTotalMlText(String(nextVal));
+                              void commitLaunchThresholdValue(String(nextVal));
+                            }
+                          }}
+                          className="rounded border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
+                        >
+                          Use {strategyFieldErrors.launchTotalMl.suggestedValue.toLocaleString()} {unit}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          delete lastSubmittedStrategyRef.current.launchTotalMl;
+                          setLaunchTotalMlText(String(rs.customLaunchThresholdMl));
+                          clearStrategyFieldError('launchTotalMl');
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>Reset to {rs.customLaunchThresholdMl.toLocaleString()}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Min Harvest Threshold */}
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="strategy-harvest-threshold" className="block font-medium text-slate-200">
+                    Min Harvest Threshold ({unit})
+                  </label>
+                  {strategyFieldSaved.harvestMl && (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      <span>Saved</span>
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="strategy-harvest-threshold"
+                  type="number"
+                  min={MIN_HARVEST_THRESHOLD_ML}
+                  max={MAX_HARVEST_THRESHOLD_ML}
+                  step="any"
+                  value={harvestMlText}
+                  aria-invalid={strategyFieldErrors.harvestMl ? 'true' : 'false'}
+                  aria-describedby={
+                    strategyFieldErrors.harvestMl
+                      ? 'strategy-harvest-threshold-help strategy-harvest-threshold-error'
+                      : 'strategy-harvest-threshold-help'
+                  }
+                  onFocus={() => {
+                    focusedFieldRef.current = 'harvestMl';
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    delete lastSubmittedStrategyRef.current.harvestMl;
+                    setHarvestMlText(val);
+                    setStrategyFieldSaved((prev) => (prev.harvestMl ? { ...prev, harvestMl: false } : prev));
+                    if (strategyFieldErrors.harvestMl) {
+                      const check = validateHarvestThresholdInput(val, rs.harvestThresholdMl);
+                      if (check.ok) clearStrategyFieldError('harvestMl');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void commitHarvestThresholdValue(e.currentTarget.value);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    focusedFieldRef.current = null;
+                    void commitHarvestThresholdValue(e.target.value);
+                  }}
+                  className={`w-full rounded border bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white ${
+                    strategyFieldErrors.harvestMl
+                      ? 'border-rose-500/80 bg-rose-950/20'
+                      : 'border-slate-700'
+                  }`}
+                />
+                {(() => {
+                  const previewCheck = validateHarvestThresholdInput(
+                    harvestMlText,
+                    rs.harvestThresholdMl
+                  );
+                  const previewMl = previewCheck.ok ? previewCheck.value : rs.harvestThresholdMl;
+                  return (
+                    <div className="font-mono text-[10px] text-slate-300">
+                      {!previewCheck.ok ? 'Saved: ' : ''}≈ {formatUsd(previewMl * price)} · Sweep mode trigger &gt;= {rs.sweepThresholdMl} {unit}
+                    </div>
+                  );
+                })()}
+                <p id="strategy-harvest-threshold-help" className="text-[11px] leading-snug text-slate-400">
+                  Minimum earned <strong className="text-slate-200">delegation rewards</strong> (not self-delegation principal or launch size) before Autopilot auto-harvests in Auto-Grow and Auto-Fill modes (unfilled Auto-Fill target pools compound in-place without triggering a 10-day harvest lock).
+                </p>
+                {hundredPctMarginNote.show && (
+                  <div className="rounded-md border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[10px] leading-snug text-amber-100">
+                    <strong className="text-amber-300">{hundredPctMarginNote.headline}:</strong>{' '}
+                    {hundredPctMarginNote.detail}
+                  </div>
+                )}
+                {strategyFieldErrors.harvestMl && (
+                  <div
+                    id="strategy-harvest-threshold-error"
+                    className="space-y-1.5 rounded-md border border-rose-500/45 bg-rose-950/35 px-2.5 py-2 text-[11px] text-rose-200"
+                  >
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                      <span>{strategyFieldErrors.harvestMl.message}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {strategyFieldErrors.harvestMl.suggestedValue !== undefined && (
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const nextVal = strategyFieldErrors.harvestMl?.suggestedValue;
+                            if (nextVal !== undefined) {
+                              delete lastSubmittedStrategyRef.current.harvestMl;
+                              setHarvestMlText(String(nextVal));
+                              void commitHarvestThresholdValue(String(nextVal));
+                            }
+                          }}
+                          className="rounded border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
+                        >
+                          Use {strategyFieldErrors.harvestMl.suggestedValue.toLocaleString()} {unit}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          delete lastSubmittedStrategyRef.current.harvestMl;
+                          setHarvestMlText(String(rs.harvestThresholdMl));
+                          clearStrategyFieldError('harvestMl');
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>Reset to {rs.harvestThresholdMl.toLocaleString()}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Base ML Price */}
+              <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="strategy-base-ml-price" className="block font-medium text-slate-200">
+                    Base ML Price (USD)
+                  </label>
+                  {strategyFieldSaved.basePrice && (
+                    <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      <span>Saved</span>
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="strategy-base-ml-price"
+                  type="number"
+                  min={MIN_BASE_ML_USD_PRICE}
+                  max={MAX_BASE_ML_USD_PRICE}
+                  step="any"
+                  value={basePriceText}
+                  aria-invalid={strategyFieldErrors.basePrice ? 'true' : 'false'}
+                  aria-describedby={
+                    strategyFieldErrors.basePrice
+                      ? 'strategy-base-ml-price-help strategy-base-ml-price-error'
+                      : 'strategy-base-ml-price-help'
+                  }
+                  onFocus={() => {
+                    focusedFieldRef.current = 'basePrice';
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    delete lastSubmittedStrategyRef.current.basePrice;
+                    setBasePriceText(val);
+                    setStrategyFieldSaved((prev) => (prev.basePrice ? { ...prev, basePrice: false } : prev));
+                    if (strategyFieldErrors.basePrice) {
+                      const check = validateBaseMlPriceInput(val, rs.baseMlUsdPrice);
+                      if (check.ok) clearStrategyFieldError('basePrice');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void commitBaseMlPriceValue(e.currentTarget.value);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    focusedFieldRef.current = null;
+                    void commitBaseMlPriceValue(e.target.value);
+                  }}
+                  className={`w-full rounded border bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white ${
+                    strategyFieldErrors.basePrice
+                      ? 'border-rose-500/80 bg-rose-950/20'
+                      : 'border-slate-700'
+                  }`}
+                />
+                <p id="strategy-base-ml-price-help" className="text-[11px] leading-snug text-slate-400">
+                  Reference price used for USD value estimates &amp; USD-anchored presets across the dashboard.
+                </p>
+                {strategyFieldErrors.basePrice && (
+                  <div
+                    id="strategy-base-ml-price-error"
+                    className="space-y-1.5 rounded-md border border-rose-500/45 bg-rose-950/35 px-2.5 py-2 text-[11px] text-rose-200"
+                  >
+                    <div className="flex items-start gap-1.5">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                      <span>{strategyFieldErrors.basePrice.message}</span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {strategyFieldErrors.basePrice.suggestedValue !== undefined &&
+                        Math.abs(strategyFieldErrors.basePrice.suggestedValue - rs.baseMlUsdPrice) > 1e-9 && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const nextVal = strategyFieldErrors.basePrice?.suggestedValue;
+                              if (nextVal !== undefined) {
+                                delete lastSubmittedStrategyRef.current.basePrice;
+                                setBasePriceText(String(nextVal));
+                                void commitBaseMlPriceValue(String(nextVal));
+                              }
+                            }}
+                            className="rounded border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
+                          >
+                            Use ${strategyFieldErrors.basePrice.suggestedValue.toLocaleString()}
+                          </button>
+                        )}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          delete lastSubmittedStrategyRef.current.basePrice;
+                          setBasePriceText(String(rs.baseMlUsdPrice));
+                          clearStrategyFieldError('basePrice');
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                        <span>Reset to ${rs.baseMlUsdPrice.toFixed(4)}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center justify-between border-t border-slate-800/80 pt-1.5 text-[10px]">
+                  <span className="text-slate-400">Launch behavior:</span>
+                  <span className="font-mono font-semibold text-emerald-300">
+                    Notify &amp; Hold (Mainnet Safety)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Auto-Fill Existing Pools Advanced Controls */}
+            <div className="border-t border-slate-800 pt-4">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Layers className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+                  <h3 className="font-display text-xs font-semibold uppercase tracking-wide text-violet-200">
+                    Auto-Fill Existing Pools Parameters
+                  </h3>
+                </div>
+                <span className="font-mono text-[11px] text-slate-400">
+                  Cap: {rs.autoFillTargetSaturationPct}% (~{rs.autoFillTargetCapMl.toLocaleString()} {unit}) · Min Batch: {rs.autoFillMinBatchMl.toLocaleString()} {unit}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3 text-xs">
+                {/* Auto-Fill Target Saturation % */}
+                <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="strategy-autofill-sat" className="block font-medium text-slate-200">
+                      Auto-Fill Target Saturation (%)
+                    </label>
+                    {strategyFieldSaved.autoFillSatPct && (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        <span>Saved</span>
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    id="strategy-autofill-sat"
+                    type="number"
+                    min={MIN_AUTO_FILL_SATURATION_PCT}
+                    max={MAX_AUTO_FILL_SATURATION_PCT}
+                    step="any"
+                    value={autoFillSatPctText}
+                    aria-invalid={strategyFieldErrors.autoFillSatPct ? 'true' : 'false'}
+                    aria-describedby={
+                      strategyFieldErrors.autoFillSatPct
+                        ? 'strategy-autofill-sat-help strategy-autofill-sat-error'
+                        : 'strategy-autofill-sat-help'
+                    }
+                    onFocus={() => {
+                      focusedFieldRef.current = 'autoFillSatPct';
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      delete lastSubmittedStrategyRef.current.autoFillSatPct;
+                      setAutoFillSatPctText(val);
+                      setStrategyFieldSaved((prev) =>
+                        prev.autoFillSatPct ? { ...prev, autoFillSatPct: false } : prev
+                      );
+                      if (strategyFieldErrors.autoFillSatPct) {
+                        const check = validateAutoFillTargetSaturationInput(
+                          val,
+                          rs.autoFillTargetSaturationPct
+                        );
+                        if (check.ok) clearStrategyFieldError('autoFillSatPct');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void commitAutoFillTargetSatPct(e.currentTarget.value);
+                      }
+                    }}
+                    onBlur={(e) => {
+                      focusedFieldRef.current = null;
+                      void commitAutoFillTargetSatPct(e.target.value);
+                    }}
+                    className={`w-full rounded border bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white ${
+                      strategyFieldErrors.autoFillSatPct
+                        ? 'border-rose-500/80 bg-rose-950/20'
+                        : 'border-slate-700'
+                    }`}
+                  />
+                  {(() => {
+                    const check = validateAutoFillTargetSaturationInput(
+                      autoFillSatPctText,
+                      rs.autoFillTargetSaturationPct
+                    );
+                    const pctPreview = check.ok ? check.value : rs.autoFillTargetSaturationPct;
+                    const capPreview = computeAutoFillCapMlClient(pctPreview);
+                    return (
+                      <div className="font-mono text-[10px] text-slate-300">
+                        {!check.ok ? 'Saved: ' : ''}Target Cap ≈ {capPreview.toLocaleString()} {unit} (optimal cap {OPTIMAL_POOL_SATURATION_CAP_ML_UI.toLocaleString()} {unit})
+                      </div>
+                    );
+                  })()}
+                  <p id="strategy-autofill-sat-help" className="text-[11px] leading-snug text-slate-400">
+                    Auto-Fill stops staking into a pool once it reaches this saturation cap (50–100%, strictly below dilution &amp; your oversaturation trigger).
+                  </p>
+                  {strategyFieldErrors.autoFillSatPct && (
+                    <div
+                      id="strategy-autofill-sat-error"
+                      className="space-y-1.5 rounded-md border border-rose-500/45 bg-rose-950/35 px-2.5 py-2 text-[11px] text-rose-200"
+                    >
+                      <div className="flex items-start gap-1.5">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                        <span>{strategyFieldErrors.autoFillSatPct.message}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {strategyFieldErrors.autoFillSatPct.suggestedValue !== undefined && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const nextVal = strategyFieldErrors.autoFillSatPct?.suggestedValue;
+                              if (nextVal !== undefined) {
+                                delete lastSubmittedStrategyRef.current.autoFillSatPct;
+                                setAutoFillSatPctText(String(nextVal));
+                                void commitAutoFillTargetSatPct(String(nextVal));
+                              }
+                            }}
+                            className="rounded border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
+                          >
+                            Use {strategyFieldErrors.autoFillSatPct.suggestedValue}%
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            delete lastSubmittedStrategyRef.current.autoFillSatPct;
+                            setAutoFillSatPctText(String(rs.autoFillTargetSaturationPct));
+                            clearStrategyFieldError('autoFillSatPct');
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>Reset to {rs.autoFillTargetSaturationPct}%</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Auto-Fill Min Stake Batch (ML) */}
+                <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="strategy-autofill-batch" className="block font-medium text-slate-200">
+                      Auto-Fill Min Stake Batch ({unit})
+                    </label>
+                    {strategyFieldSaved.autoFillMinBatch && (
+                      <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                        <Check className="h-3 w-3" aria-hidden="true" />
+                        <span>Saved</span>
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    id="strategy-autofill-batch"
+                    type="number"
+                    min={MIN_AUTO_FILL_BATCH_ML}
+                    max={MAX_AUTO_FILL_BATCH_ML}
+                    step="any"
+                    value={autoFillMinBatchText}
+                    aria-invalid={strategyFieldErrors.autoFillMinBatch ? 'true' : 'false'}
+                    aria-describedby={
+                      strategyFieldErrors.autoFillMinBatch
+                        ? 'strategy-autofill-batch-help strategy-autofill-batch-error'
+                        : 'strategy-autofill-batch-help'
+                    }
+                    onFocus={() => {
+                      focusedFieldRef.current = 'autoFillMinBatch';
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      delete lastSubmittedStrategyRef.current.autoFillMinBatch;
+                      setAutoFillMinBatchText(val);
+                      setStrategyFieldSaved((prev) =>
+                        prev.autoFillMinBatch ? { ...prev, autoFillMinBatch: false } : prev
+                      );
+                      if (strategyFieldErrors.autoFillMinBatch) {
+                        const check = validateAutoFillMinBatchInput(val, rs.autoFillMinBatchMl);
+                        if (check.ok) clearStrategyFieldError('autoFillMinBatch');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        void commitAutoFillMinBatchMl(e.currentTarget.value);
+                      }
+                    }}
+                    onBlur={(e) => {
+                      focusedFieldRef.current = null;
+                      void commitAutoFillMinBatchMl(e.target.value);
+                    }}
+                    className={`w-full rounded border bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white ${
+                      strategyFieldErrors.autoFillMinBatch
+                        ? 'border-rose-500/80 bg-rose-950/20'
+                        : 'border-slate-700'
+                    }`}
+                  />
+                  {(() => {
+                    const check = validateAutoFillMinBatchInput(
+                      autoFillMinBatchText,
+                      rs.autoFillMinBatchMl
+                    );
+                    const batchPreview = check.ok ? check.value : rs.autoFillMinBatchMl;
+                    return (
+                      <div className="font-mono text-[10px] text-slate-300">
+                        {!check.ok ? 'Saved: ' : ''}≈ {formatUsd(batchPreview * price)} · Gas reserve retained automatically
+                      </div>
+                    );
+                  })()}
+                  <p id="strategy-autofill-batch-help" className="text-[11px] leading-snug text-slate-400">
+                    Minimum spendable Staging ML before Autopilot dispatches <span className="font-mono">delegation_stake</span> (a smaller final top-up &gt;= 1 ML still finishes capping the pool).
+                  </p>
+                  {strategyFieldErrors.autoFillMinBatch && (
+                    <div
+                      id="strategy-autofill-batch-error"
+                      className="space-y-1.5 rounded-md border border-rose-500/45 bg-rose-950/35 px-2.5 py-2 text-[11px] text-rose-200"
+                    >
+                      <div className="flex items-start gap-1.5">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                        <span>{strategyFieldErrors.autoFillMinBatch.message}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        {strategyFieldErrors.autoFillMinBatch.suggestedValue !== undefined && (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              const nextVal = strategyFieldErrors.autoFillMinBatch?.suggestedValue;
+                              if (nextVal !== undefined) {
+                                delete lastSubmittedStrategyRef.current.autoFillMinBatch;
+                                setAutoFillMinBatchText(String(nextVal));
+                                void commitAutoFillMinBatchMl(String(nextVal));
+                              }
+                            }}
+                            className="rounded border border-rose-400/50 bg-rose-500/20 px-2 py-0.5 text-[10px] font-semibold text-rose-100 hover:bg-rose-500/30"
+                          >
+                            Use {strategyFieldErrors.autoFillMinBatch.suggestedValue.toLocaleString()} {unit}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            delete lastSubmittedStrategyRef.current.autoFillMinBatch;
+                            setAutoFillMinBatchText(String(rs.autoFillMinBatchMl));
+                            clearStrategyFieldError('autoFillMinBatch');
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 px-2 py-0.5 text-[10px] font-medium text-slate-200 hover:bg-slate-700"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>Reset to {rs.autoFillMinBatchMl.toLocaleString()}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Pool Selection Rule */}
+                <div className="space-y-2 rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                  <label htmlFor="strategy-autofill-selection" className="block font-medium text-slate-200">
+                    Auto-Fill Pool Selection Rule
+                  </label>
+                  <select
+                    id="strategy-autofill-selection"
+                    disabled={strategyBusy}
+                    value={rs.autoFillPoolSelection}
+                    onChange={(e) =>
+                      void runStrategySettingUpdate({
+                        autoFillPoolSelection: e.target.value as AutoFillPoolSelection,
+                      })
+                    }
+                    className="w-full rounded border border-slate-700 bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white"
+                  >
+                    <option value="lowest_saturation">Lowest-Saturation Active Pool (Auto-Balance)</option>
+                    <option value="selected_pool">Specific Selected Pool Only</option>
+                  </select>
+                  {rs.autoFillPoolSelection === 'selected_pool' && (
+                    <select
+                      aria-label="Selected pool for Auto-Fill"
+                      disabled={strategyBusy}
+                      value={rs.autoFillTargetPoolId || ''}
+                      onChange={(e) =>
+                        void runStrategySettingUpdate({
+                          autoFillPoolSelection: 'selected_pool',
+                          autoFillTargetPoolId: e.target.value || null,
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-[#111827] px-2.5 py-1.5 font-mono text-xs text-white"
+                    >
+                      <option value="">Choose active pool…</option>
+                      {state.pools
+                        .filter(
+                          (p) =>
+                            p.state !== 'DECOMMISSIONING' &&
+                            p.state !== 'UNBONDING_LOCK' &&
+                            p.state !== 'SWEPT_COMPLETE'
+                        )
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label} ({p.saturationPct.toFixed(1)}% sat.)
+                          </option>
+                        ))}
+                    </select>
+                  )}
+                  <p className="text-[11px] leading-snug text-slate-400">
+                    Choose whether to automatically balance across your lowest-saturation pools or fill one specific pool first before accumulating for a new pool.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 3B. Yield & Fee Calculator (migrated cleanly from ProfitOptimizer) */}
+          <section className="space-y-4 rounded-xl border border-slate-800 bg-[#111827] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 text-sky-400" aria-hidden="true" />
+                <div>
+                  <h2 className="font-display text-base font-semibold text-white">
+                    Yield &amp; Fee Calculator (600,000 ML Effective Balance Cap)
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Simulate fleet yield with What-If sliders or save Global Default Parameters for future pool deployments.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={probingIndexer}
+                  onClick={async () => {
+                    setProbingIndexer(true);
+                    try {
+                      await onRefreshIndexer();
+                    } finally {
+                      setProbingIndexer(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0b1120] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${probingIndexer ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  <span>Probe Indexer</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={calcSaving}
+                  onClick={() => void handleApplyPreset('fair_market')}
+                  className="rounded-lg border border-slate-700 bg-[#0b1120] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-50"
+                >
+                  Fair Market Preset
+                </button>
+                <button
+                  type="button"
+                  disabled={calcSaving}
+                  onClick={() => void handleApplyPreset('optimal')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Apply Optimal Preset</span>
+                </button>
+              </div>
+            </div>
+
+            {calcBanner && (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-300"
+              >
+                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{calcBanner}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="space-y-4 lg:col-span-6">
+                {/* Group 1: What-If Simulation Only (NOT saved) */}
+                <fieldset className="space-y-3 rounded-lg border border-slate-800 bg-[#0b1120]/70 p-3.5 text-xs">
+                  <legend className="px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-300">
+                    What-If Simulation Only{' '}
+                    <span className="ml-1 rounded border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] font-medium normal-case text-slate-400">
+                      Not Saved
+                    </span>
+                  </legend>
+                  <p className="text-[11px] text-slate-400">
+                    Adjusts the modeled yield &amp; saturation chart on the right only — never saved and never creates pools.
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="calc-modeled-pools" className="mb-1 flex justify-between text-slate-300">
+                        <span>Modeled Pools</span>
+                        <span className="font-mono text-white">{effectiveCalcPools} / {maxPoolSlider}</span>
+                      </label>
+                      <input
+                        id="calc-modeled-pools"
+                        type="range"
+                        min={1}
+                        max={maxPoolSlider}
+                        value={effectiveCalcPools}
+                        onChange={(e) => {
+                          calcSimDirtyRef.current = true;
+                          setCalcPoolCount(Number(e.target.value));
+                        }}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="calc-modeled-external" className="mb-1 flex justify-between text-slate-300">
+                        <span>Modeled External Delegation</span>
+                        <span className="font-mono text-white">{calcExternalMl.toLocaleString()} ML</span>
+                      </label>
+                      <input
+                        id="calc-modeled-external"
+                        type="range"
+                        min={0}
+                        max={800000}
+                        step={10000}
+                        value={calcExternalMl}
+                        onChange={(e) => setCalcExternalMl(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                </fieldset>
+
+                {/* Group 2: Saved Default Pool Parameters */}
+                <fieldset className="space-y-3 rounded-lg border border-emerald-500/30 bg-[#0b1120] p-3.5 text-xs">
+                  <legend className="px-1 text-[11px] font-semibold uppercase tracking-wide text-emerald-300">
+                    Saved Default Pool Parameters{' '}
+                    <span
+                      className={`ml-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium normal-case ${
+                        calcDefaultsDifferFromSaved
+                          ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                          : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                      }`}
+                    >
+                      {calcDefaultsDifferFromSaved ? 'Unsaved Edits' : 'Matches Saved Defaults'}
+                    </span>
+                  </legend>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-1">
+                        <label htmlFor="calc-default-pledge" className="text-slate-200">
+                          Default Pledge (Min 40,000 ML)
+                        </label>
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] text-sky-300">
+                          Manual Deploy
+                        </span>
+                      </div>
+                      <input
+                        id="calc-default-pledge"
+                        type="number"
+                        min={PROTOCOL_MIN_PLEDGE_ML}
+                        max={MAX_CONFIG_STAKE_ML}
+                        step={1}
+                        value={calcPledgeText}
+                        onChange={(e) => {
+                          calcDirtyRef.current = true;
+                          setCalcClampNotice(null);
+                          setCalcPledgeText(e.target.value);
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeCalcPledgeInput(calcPledgeText, cfg.defaultPledgeMl);
+                          if (norm.notice) setCalcClampNotice(norm.notice);
+                          setCalcPledgeText(String(norm.value));
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#111827] px-3 py-1.5 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-1">
+                        <label htmlFor="calc-default-self-delg" className="text-slate-200">
+                          Default Self-Delegation (ML)
+                        </label>
+                        <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[9px] text-sky-300">
+                          Manual Deploy
+                        </span>
+                      </div>
+                      <input
+                        id="calc-default-self-delg"
+                        type="number"
+                        min={0}
+                        max={MAX_CONFIG_STAKE_ML}
+                        step={1}
+                        value={calcSelfDelgText}
+                        onChange={(e) => {
+                          calcDirtyRef.current = true;
+                          setCalcClampNotice(null);
+                          setCalcSelfDelgText(e.target.value);
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeCalcSelfDelegationInput(calcSelfDelgText);
+                          if (norm.notice) setCalcClampNotice(norm.notice);
+                          setCalcSelfDelgText(String(norm.value));
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#111827] px-3 py-1.5 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-1">
+                        <label htmlFor="calc-default-cost" className="text-slate-200">
+                          Cost per Block (ML)
+                        </label>
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
+                          Both Launches
+                        </span>
+                      </div>
+                      <input
+                        id="calc-default-cost"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="any"
+                        value={calcCostText}
+                        onChange={(e) => {
+                          calcDirtyRef.current = true;
+                          setCalcClampNotice(null);
+                          setCalcCostText(e.target.value);
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeCalcCostInput(calcCostText);
+                          if (norm.notice) setCalcClampNotice(norm.notice);
+                          setCalcCostText(String(norm.value));
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#111827] px-3 py-1.5 font-mono text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <div className="mb-1 flex items-center justify-between gap-1">
+                        <label htmlFor="calc-default-margin" className="text-slate-200">
+                          Margin Ratio (%)
+                        </label>
+                        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
+                          Both Launches
+                        </span>
+                      </div>
+                      <input
+                        id="calc-default-margin"
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={0.1}
+                        value={calcMarginText}
+                        onChange={(e) => {
+                          calcDirtyRef.current = true;
+                          setCalcClampNotice(null);
+                          setCalcMarginText(e.target.value);
+                        }}
+                        onBlur={() => {
+                          const norm = normalizeCalcMarginInput(calcMarginText);
+                          if (norm.notice) setCalcClampNotice(norm.notice);
+                          setCalcMarginText(String(norm.value));
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-[#111827] px-3 py-1.5 font-mono text-xs text-white"
+                      />
+                    </div>
+                  </div>
+
+                  {calcMarginRatioPct >= 100 && (
+                    <p className="rounded-md border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-100">
+                      <strong className="text-amber-300">100% Margin note:</strong> All rewards on
+                      pools created at 100% margin compound into pledge with 0 ML harvestable delegation rewards.
+                    </p>
+                  )}
+                </fieldset>
+
+                <div className="space-y-2.5 border-t border-slate-800 pt-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-slate-400">
+                      To earn {calcTargetMonthlyMl.toLocaleString()} ML/mo: est.{' '}
+                      <strong className="font-mono text-emerald-400">{poolsNeededForTarget} pools</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={calcSaving}
+                      aria-describedby="save-defaults-scope-note"
+                      onClick={() => void handleSaveCalcConfig()}
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      {calcSaving ? 'Saving…' : 'Save Default Parameters'}
+                    </button>
+                  </div>
+                  {calcClampNotice && (
+                    <p role="status" className="text-[11px] text-amber-300">
+                      {calcClampNotice}
+                    </p>
+                  )}
+                  <p
+                    id="save-defaults-scope-note"
+                    className="rounded-md border border-slate-800 bg-[#0b1120] px-3 py-2 text-[11px] leading-relaxed text-slate-400"
+                  >
+                    <strong className="text-slate-200">What Save Default Parameters affects:</strong>{' '}
+                    Default Pledge &amp; Default Self-Delegation apply to{' '}
+                    <strong className="text-sky-300">Deploy Mainnet Pool</strong>; Cost per Block &amp; Margin Ratio
+                    apply to newly created pools from both <strong className="text-sky-300">Deploy Mainnet Pool</strong> and{' '}
+                    <strong className="text-emerald-300">Launch Ready Pool</strong>. Saving never alters existing pools
+                    and never deploys a pool.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-3 lg:col-span-6">
+                <div className="grid grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                    <div className="text-[11px] text-slate-400">Est. Fleet Monthly</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">
+                      {formatMl(fleetMonthlyMl, state.mode, 1)}
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-400">{formatUsd(fleetMonthlyUsd)}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                    <div className="text-[11px] text-slate-400">Liquid / Compounded</div>
+                    <div className="mt-0.5 font-mono text-xs font-semibold text-sky-300">
+                      {(monthlyHarvestablePerPool * effectiveCalcPools).toFixed(1)} liquid
+                    </div>
+                    <div className="font-mono text-[11px] text-slate-400">
+                      {(monthlyCompoundedPerPool * effectiveCalcPools).toFixed(1)} comp.
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                    <div className="text-[11px] text-slate-400">Est. Annual ROI</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-white">
+                      {modeledAnnualRoiPct.toFixed(1)}%
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {dilutionPct > 0 ? `-${dilutionPct.toFixed(1)}% diluted` : `${saturationPct.toFixed(0)}% sat.`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800 bg-[#0b1120] p-3">
+                  <svg viewBox={`0 0 ${chartW} ${chartH}`} className="h-36 w-full">
+                    <line
+                      x1={xOf(EFFECTIVE_CAP_ML)}
+                      y1={padT}
+                      x2={xOf(EFFECTIVE_CAP_ML)}
+                      y2={chartH - padB}
+                      stroke="#f59e0b"
+                      strokeWidth="1.5"
+                      strokeDasharray="4 4"
+                    />
+                    <path d={efficiencyPath} fill="none" stroke="#10b981" strokeWidth="2.5" />
+                    <circle
+                      cx={currentX}
+                      cy={currentY}
+                      r="5"
+                      fill={dilutionPct > 0 ? '#f59e0b' : '#38bdf8'}
+                    />
+                    {[0, 300_000, 600_000, 900_000].map((v) => (
+                      <text
+                        key={v}
+                        x={xOf(v)}
+                        y={chartH - 6}
+                        textAnchor="middle"
+                        fill="#94a3b8"
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                      >
+                        {v === 0 ? '0' : `${v / 1000}k`}
+                      </text>
+                    ))}
+                  </svg>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 3C. Global & Per-Pool Oversaturation Hold Rules (migrated cleanly from OversaturationRules) */}
+          <section className="space-y-4 rounded-xl border border-slate-800 bg-[#111827] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-amber-400" />
+                <div>
+                  <h2 className="font-display text-base font-semibold text-white">
+                    Global &amp; Per-Pool Oversaturation Hold Rules
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    Set saturation trigger % (relative to 600,000 ML) and grace hold duration before automated decommission.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={applyingOversatAll}
+                onClick={() => void applyGlobalOversatToAll()}
+                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {applyingOversatAll ? 'Applying…' : 'Apply Policy to All Pools'}
+              </button>
+            </div>
+
+            {oversatBanner && (
+              <div
+                className={`rounded-lg border px-3.5 py-2 text-xs ${
+                  oversatBanner.type === 'ok'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                }`}
+              >
+                {oversatBanner.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 text-xs">
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5">
+                <div className="flex justify-between">
+                  <span className="font-medium text-slate-200">Trigger Threshold</span>
+                  <span className="font-mono font-semibold text-amber-300">{globalThreshold}%</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESET_THRESHOLDS.map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => {
+                        oversatDirtyRef.current = true;
+                        setGlobalThreshold(pct);
+                      }}
+                      className={`rounded border px-2.5 py-1 font-mono text-xs ${
+                        globalThreshold === pct
+                          ? 'border-amber-500 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-700 bg-[#111827] text-slate-300'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-[#0b1120] p-3.5">
+                <div className="flex justify-between">
+                  <span className="font-medium text-slate-200">Grace Hold Period</span>
+                  <span className="font-mono font-semibold text-sky-300">
+                    {globalHoldMode === 'indefinite' ? 'Indefinite' : `${globalHoldDays} Days`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESET_HOLD_DAYS.map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => {
+                        oversatDirtyRef.current = true;
+                        setGlobalHoldMode('days');
+                        setGlobalHoldDays(days);
+                      }}
+                      className={`rounded border px-2.5 py-1 font-mono text-xs ${
+                        globalHoldMode === 'days' && globalHoldDays === days
+                          ? 'border-sky-500 bg-sky-500/20 text-sky-200'
+                          : 'border-slate-700 bg-[#111827] text-slate-300'
+                      }`}
+                    >
+                      {days}d
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      oversatDirtyRef.current = true;
+                      setGlobalHoldMode('indefinite');
+                    }}
+                    className={`inline-flex items-center gap-1 rounded border px-2.5 py-1 text-xs ${
+                      globalHoldMode === 'indefinite'
+                        ? 'border-sky-500 bg-sky-500/20 text-sky-200'
+                        : 'border-slate-700 bg-[#111827] text-slate-300'
+                    }`}
+                  >
+                    <InfinityIcon className="h-3.5 w-3.5" />
+                    <span>Indefinite</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {state.pools.length > 0 && (
+              <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-[#0b1120]">
+                {state.pools.map((pool) => {
+                  const poolBusy = Boolean(busyPoolIds[pool.id]);
+                  const locked = pool.state === 'UNBONDING_LOCK' || pool.state === 'SWEPT_COMPLETE';
+                  return (
+                    <div
+                      key={pool.id}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-white">{pool.label}</span>
+                        <span className="ml-2 font-mono text-slate-400">
+                          {pool.saturationPct.toFixed(1)}% sat.
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          aria-label={`Threshold for ${pool.label}`}
+                          disabled={applyingOversatAll || poolBusy || locked}
+                          value={pool.oversaturationThresholdPct}
+                          onChange={(e) =>
+                            void onUpdatePoolPolicy(pool.id, {
+                              oversaturationThresholdPct: Number(e.target.value),
+                            })
+                          }
+                          className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-xs text-white"
+                        >
+                          {Array.from(
+                            new Set([100, 105, 110, 115, 125, 150, pool.oversaturationThresholdPct])
+                          )
+                            .sort((a, b) => a - b)
+                            .map((t) => (
+                              <option key={t} value={t}>
+                                {t}%
+                              </option>
+                            ))}
+                        </select>
+
+                        <select
+                          aria-label={`Hold policy for ${pool.label}`}
+                          disabled={applyingOversatAll || poolBusy || locked}
+                          value={
+                            pool.holdPolicy.type === 'indefinite'
+                              ? 'indefinite'
+                              : String(pool.holdPolicy.days)
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            void onUpdatePoolPolicy(pool.id, {
+                              holdPolicy:
+                                val === 'indefinite'
+                                  ? { type: 'indefinite' }
+                                  : { type: 'days', days: Number(val) },
+                            });
+                          }}
+                          className="rounded border border-slate-700 bg-[#111827] px-2 py-1 font-mono text-xs text-white"
+                        >
+                          {Array.from(
+                            new Set([
+                              1,
+                              3,
+                              7,
+                              14,
+                              30,
+                              ...(pool.holdPolicy.type === 'days' ? [pool.holdPolicy.days] : []),
+                            ])
+                          )
+                            .sort((a, b) => a - b)
+                            .map((d) => (
+                              <option key={d} value={String(d)}>
+                                {d}d
+                              </option>
+                            ))}
+                          <option value="indefinite">Indefinite</option>
+                        </select>
+
+                        {pool.state === 'OVERSATURATED_HOLD' && (
+                          <button
+                            type="button"
+                            disabled={poolBusy}
+                            onClick={() => void runPoolActionLocked(pool.id, 'extend_hold_3d')}
+                            className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                          >
+                            +3d Hold
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* 3D. RPC & Harvest Queue Telemetry */}
+          <section className="grid grid-cols-1 gap-4 rounded-xl border border-slate-800 bg-[#111827] p-5 text-xs md:grid-cols-2">
+            <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-4">
+              <div className="font-semibold text-white">RPC &amp; Indexer Telemetry</div>
+              <div className="font-mono text-slate-300">
+                Wallet RPC Latency: {rpcTelemetry.walletRpcLastLatencyMs ?? '—'} ms (avg{' '}
+                {rpcTelemetry.walletRpcAvgLatencyMs ?? '—'} ms) · Calls {rpcTelemetry.walletRpcTotalCalls} · Errors{' '}
+                {rpcTelemetry.walletRpcErrorCount}
+              </div>
+              <div className="font-mono text-slate-400">
+                Node RPC Latency: {rpcTelemetry.nodeRpcLastLatencyMs ?? '—'} ms · Tracked Pools{' '}
+                {rpcTelemetry.indexerFreshPoolCount}/{rpcTelemetry.indexerTotalTrackedPools} fresh
+              </div>
+            </div>
+            <div className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0b1120] p-4">
+              <div className="font-semibold text-white">Harvest Queue Telemetry</div>
+              <div className="font-mono text-slate-300">
+                Eligible: {harvestQueue.eligiblePoolCount} · Next Batch: {harvestQueue.nextBatchCount} · Cooldown:{' '}
+                {harvestQueue.inMempoolCooldownCount}
+              </div>
+              <div className="font-mono text-slate-400">
+                Total Auto-Harvested: {formatMl(harvestQueue.totalAutoHarvestedMl, state.mode, 2)} · Max/tick:{' '}
+                {harvestQueue.maxPerTick}
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* 4. Plain-English Activity Feed */}
+      <section className="rounded-xl border border-slate-800 bg-[#111827]">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+          <button
+            type="button"
+            onClick={() => setFeedOpen((v) => !v)}
+            className="flex items-center gap-2.5 text-left"
+          >
+            {feedOpen ? (
+              <ChevronDown className="h-4 w-4 text-slate-400" />
+            ) : (
+              <ChevronUp className="h-4 w-4 text-slate-400" />
+            )}
+            <div>
+              <h2 className="font-display text-sm font-semibold text-white">
+                Recent Activity Feed
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Chronological summary of rewards, pool lifecycle, and system checks.
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onNavigateTab('activity')}
+            className="inline-flex items-center gap-1 text-xs font-medium text-sky-400 whitespace-nowrap hover:text-sky-300"
+          >
+            <span>Open Activity &amp; Tax Ledger</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {feedOpen && (
+          <div className="max-h-72 divide-y divide-slate-800/80 overflow-y-auto border-t border-slate-800">
+            {recentLogs.length === 0 ? (
+              <div className="px-5 py-6 text-center text-xs text-slate-400">
+                Waiting for pool or daemon events…
+              </div>
+            ) : (
+              recentLogs.map((entry) => {
+                const isExpanded = Boolean(expandedLogIds[entry.id]);
+                const toneText =
+                  entry.severity === 'critical'
+                    ? 'text-rose-400'
+                    : entry.severity === 'warning'
+                      ? 'text-amber-300'
+                      : entry.severity === 'success'
+                        ? 'text-emerald-400'
+                        : 'text-sky-400';
+
+                return (
+                  <div key={entry.id} className="px-5 py-3 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                            {new Date(entry.timestamp).toLocaleTimeString()}
+                          </span>
+                          <span className="text-slate-700" aria-hidden="true">·</span>
+                          <span className={`font-medium ${toneText}`}>
+                            {entry.category === 'harvest'
+                              ? 'Rewards'
+                              : entry.category === 'oversaturation'
+                                ? 'Oversaturation'
+                                : entry.category === 'watchdog'
+                                  ? 'System'
+                                  : entry.category === 'security'
+                                    ? 'Security'
+                                    : 'Fleet'}
+                          </span>
+                          <span className="text-slate-700" aria-hidden="true">·</span>
+                          <span className="font-medium text-slate-100">{entry.summary}</span>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedLogIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                        }
+                        className="shrink-0 font-mono text-[11px] text-slate-400 hover:text-slate-200"
+                      >
+                        {isExpanded ? 'Hide' : 'Details'}
+                      </button>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="mt-2 rounded-md border border-slate-800 bg-[#0b1120] px-3 py-2 font-mono text-[11px] text-slate-400 break-all">
+                        <div>
+                          Block #{entry.blockHeight.toLocaleString()}
+                          {entry.rpcMethod ? ` · RPC: ${entry.rpcMethod}` : ''}
+                        </div>
+                        <div className="mt-1 text-slate-300">{entry.detail}</div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Modals */}
+      {confirmSweepModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-sky-500/45 bg-[#111827] p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <Wallet className="mt-0.5 h-5 w-5 shrink-0 text-sky-400" />
+              <div className="space-y-2 text-xs text-slate-300">
+                <h3 className="font-display text-lg font-semibold text-white">
+                  Confirm Sweep to Main Wallet (Live Mainnet)
+                </h3>
+                <p>
+                  Routes future harvested rewards above {rs.sweepThresholdMl} ML to{' '}
+                  <span className="font-mono text-sky-300">
+                    {formatAddressPreviewEnds(state.vault.mainWalletDepositAddress || '')}
+                  </span>.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={strategyBusy}
+                onClick={() => setConfirmSweepModalOpen(false)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={strategyBusy}
+                onClick={() => void confirmMainnetSweepMode()}
+                className="rounded-lg bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+              >
+                {strategyBusy ? 'Switching…' : 'Confirm Switch'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <LaunchReadyConfirmModal
+        open={confirmLaunchReadyOpen}
+        breakdown={launchBreakdown}
+        comparison={launchVsManual}
+        nextPoolNumber={rs.nextPoolNumber}
+        customLaunchThresholdMl={rs.customLaunchThresholdMl}
+        busy={launchingPool}
+        errorMessage={launchReadyError}
+        onCancel={() => {
+          setConfirmLaunchReadyOpen(false);
+          setLaunchReadyError(null);
+        }}
+        onConfirm={() => void runLaunchReady()}
+      />
+
+      {confirmLivePoolAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-lg rounded-xl border border-amber-500/45 bg-[#111827] p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+              <div className="space-y-2 text-xs text-slate-300">
+                <h3 className="font-display text-lg font-semibold text-white">
+                  {confirmLivePoolAction.action === 'harvest_now'
+                    ? `Confirm Harvest — ${confirmLivePoolAction.pool.label}`
+                    : confirmLivePoolAction.action === 'pause_maintenance'
+                      ? 'Confirm Pause Fleet (Account 0)'
+                      : 'Confirm Resume Fleet (Account 0)'}
+                </h3>
+                <p>
+                  Executes live Mainnet RPC via local <span className="font-mono">wallet-rpc-daemon</span>.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={Boolean(busyPoolIds[confirmLivePoolAction.pool.id])}
+                onClick={() => setConfirmLivePoolAction(null)}
+                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(busyPoolIds[confirmLivePoolAction.pool.id])}
+                onClick={async () => {
+                  const target = confirmLivePoolAction;
+                  await runPoolActionLocked(target.pool.id, target.action);
+                  setConfirmLivePoolAction(null);
+                }}
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(() => {
+        const decommTarget = confirmDecommissionId
+          ? state.pools.find((p) => p.id === confirmDecommissionId) ?? null
+          : null;
+        if (!decommTarget) return null;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
+            <div className="w-full max-w-lg rounded-xl border border-rose-500/45 bg-[#111827] p-6 shadow-2xl">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-rose-400" />
+                <div className="space-y-2 text-xs text-slate-300">
+                  <h3 className="font-display text-lg font-semibold text-white">
+                    Confirm Permanent Decommission — {decommTarget.label}
+                  </h3>
+                  <p>
+                    Permanent 7,200-block (~10-day) unbonding lock returning funds to{' '}
+                    <span className="font-mono text-amber-300">
+                      {formatAddressPreviewEnds(decommTarget.coldDecommissionAddress || '')}
+                    </span>.
+                  </p>
+                  {getPoolSelfDelegationTotalMl(decommTarget) > 0 && (
+                    <p className="rounded-lg border border-amber-500/35 bg-amber-950/25 px-3 py-2 text-[11px] text-amber-100">
+                      Self-delegation (
+                      <span className="font-mono text-white">
+                        {getPoolSelfDelegationTotalMl(decommTarget).toLocaleString(undefined, {
+                          maximumFractionDigits: 4,
+                        })}{' '}
+                        ML
+                      </span>
+                      ) will automatically sweep to your Main Wallet via{' '}
+                      <span className="font-mono">staking_sweep_delegation</span> once decommission
+                      confirms (with automatic retry and a manual Sweep button on the pool card if your
+                      hot wallet is locked).
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="mt-5 flex justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={Boolean(busyPoolIds[decommTarget.id])}
+                  onClick={() => setConfirmDecommissionId(null)}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyPoolIds[decommTarget.id])}
+                  onClick={async () => {
+                    await runPoolActionLocked(decommTarget.id, 'decommission_permanent');
+                    setConfirmDecommissionId(null);
+                  }}
+                  className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500"
+                >
+                  {busyPoolIds[decommTarget.id] ? 'Processing…' : 'Confirm Decommission'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      <DeployMainnetPoolConfirmModal
+        open={deployPoolModalOpen}
+        breakdown={manualBreakdown}
+        comparison={launchVsManual}
+        isAutoGrowActive={
+          rs.mode === 'hold_and_accumulate' ||
+          (rs.mode === 'auto_fill_pools' && rs.autoFillPhase === 'accumulating_next_pool')
+        }
+        nextPoolNumber={rs.nextPoolNumber}
+        busy={deployingPool}
+        errorMessage={deployPoolError}
+        onCancel={() => {
+          setDeployPoolModalOpen(false);
+          setDeployPoolError(null);
+        }}
+        onConfirm={() => void handleConfirmDeployMainnetPool()}
+      />
+
+      <AutoFillModeConfirmModal
+        open={confirmAutoFillModalOpen}
+        targetSaturationPct={rs.autoFillTargetSaturationPct}
+        targetCapMl={rs.autoFillTargetCapMl}
+        poolSelection={rs.autoFillPoolSelection}
+        selectedPoolLabel={
+          rs.autoFillTargetPoolId
+            ? state.pools.find(
+                (p) => p.id === rs.autoFillTargetPoolId || p.poolAddress === rs.autoFillTargetPoolId
+              )?.label ?? null
+            : null
+        }
+        harvestThresholdMl={rs.harvestThresholdMl}
+        minBatchMl={rs.autoFillMinBatchMl}
+        customLaunchThresholdMl={rs.customLaunchThresholdMl}
+        confirmedSpendableMl={state.liveDaemonWallet.confirmedSpendableMl}
+        activePoolCount={
+          state.pools.filter(
+            (p) => p.state !== 'SWEPT_COMPLETE' && p.state !== 'UNBONDING_LOCK'
+          ).length
+        }
+        autoFillPhase={rs.autoFillPhase}
+        activeTargetPoolLabel={rs.autoFillActivePoolLabel}
+        remainingToTargetMl={rs.autoFillRemainingToTargetMl}
+        reservedPendingSelfDelegationMl={state.pools.reduce(
+          (sum, p) =>
+            p.state !== 'SWEPT_COMPLETE' && (p.pendingSelfDelegationTargetMl ?? 0) > 0
+              ? sum + (p.pendingSelfDelegationTargetMl ?? 0)
+              : sum,
+          0
+        )}
+        autopilotEnabled={state.autopilotEnabled}
+        busy={strategyBusy}
+        onCancel={() => setConfirmAutoFillModalOpen(false)}
+        onConfirm={() => void confirmMainnetAutoFillMode()}
+      />
+
+      {(() => {
+        const topUpPool = topUpTargetPoolId
+          ? state.pools.find((p) => p.id === topUpTargetPoolId) ?? null
+          : null;
+        const reservedForOtherPendingStakesMl = topUpPool
+          ? state.pools.reduce(
+              (sum, p) =>
+                p.id !== topUpPool.id &&
+                p.state !== 'SWEPT_COMPLETE' &&
+                (p.pendingSelfDelegationTargetMl ?? 0) > 0
+                  ? sum + (p.pendingSelfDelegationTargetMl ?? 0)
+                  : sum,
+              0
+            )
+          : 0;
+        const lw = state.liveDaemonWallet;
+        const walletReady = lw.daemonReachable && lw.walletOpen && !lw.walletLocked;
+        const walletNotReadyReason = !lw.daemonReachable
+          ? 'Local wallet-rpc-daemon is offline — start Mintlayer Core before staking.'
+          : !lw.walletOpen
+            ? 'No hot staking wallet is open — open or create your hot wallet in Wallets & Custody.'
+            : lw.walletLocked
+              ? 'Hot staking wallet is locked — unlock wallet-rpc-daemon in Wallets & Custody before staking.'
+              : null;
+        return (
+          <TopUpSelfDelegationModal
+            open={Boolean(topUpPool)}
+            pool={topUpPool}
+            confirmedSpendableMl={lw.confirmedSpendableMl}
+            reservedForOtherPendingStakesMl={reservedForOtherPendingStakesMl}
+            mlUsdPrice={price}
+            walletReady={walletReady}
+            walletNotReadyReason={walletNotReadyReason}
+            busy={topUpBusy}
+            errorMessage={topUpError}
+            onCancel={() => {
+              setTopUpTargetPoolId(null);
+              setTopUpError(null);
+            }}
+            onConfirm={(amtMl) => void handleConfirmTopUpSelfDelegation(amtMl)}
+          />
+        );
+      })()}
+
+      {(() => {
+        const unstakePool = unstakeTargetPoolId
+          ? state.pools.find((p) => p.id === unstakeTargetPoolId) ?? null
+          : null;
+        const lw = state.liveDaemonWallet;
+        const walletReady = lw.daemonReachable && lw.walletOpen && !lw.walletLocked;
+        const walletNotReadyReason = !lw.daemonReachable
+          ? 'Local wallet-rpc-daemon is offline — start Mintlayer Core before unstaking.'
+          : !lw.walletOpen
+            ? 'No hot staking wallet is open — open or create your hot wallet in Wallets & Custody.'
+            : lw.walletLocked
+              ? 'Hot staking wallet is locked — unlock wallet-rpc-daemon in Wallets & Custody before unstaking.'
+              : null;
+        return (
+          <UnstakeSelfDelegationModal
+            open={Boolean(unstakePool)}
+            pool={unstakePool}
+            mainWalletAddress={state.vault.mainWalletDepositAddress || ''}
+            stagingWalletAddress={
+              lw.primaryDepositAddress || lw.delegationOwnerAddress || ''
+            }
+            confirmedSpendableMl={lw.confirmedSpendableMl}
+            mlUsdPrice={price}
+            walletReady={walletReady}
+            walletNotReadyReason={walletNotReadyReason}
+            autoFillActiveWithAutopilot={
+              rs.mode === 'auto_fill_pools' && state.autopilotEnabled
+            }
+            busy={unstakeBusy}
+            errorMessage={unstakeError}
+            onCancel={() => {
+              setUnstakeTargetPoolId(null);
+              setUnstakeError(null);
+            }}
+            onConfirm={(opts) => void handleConfirmUnstakeSelfDelegation(opts)}
+          />
+        );
+      })()}
+    </div>
+  );
+}
